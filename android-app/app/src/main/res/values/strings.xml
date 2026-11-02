@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Pebble 屏幕镜像</string>
+    <string name="tile_label">屏幕镜像</string>
     <string name="companion_service_label">Pebble 屏幕镜像伴侣服务</string>
     <string name="accessibility_description">允许 Pebble 屏幕镜像把你在手表上的点按和滑动发送到手机。此服务只执行手势和返回/主页/最近任务操作，不读取屏幕内容。</string>
 
@@ -43,7 +44,7 @@
     <string name="injector_root">Root（su）</string>
 
     <string name="help_title">使用方法</string>
-    <string name="help_text">1. 用 pebble install 安装 watchapp/Screen Mirror.pbw。\n2. 在手表上打开 Screen Mirror，保持 Pebble 手机应用在后台。\n3. 回到本应用点“开始镜像”，允许录屏。\n4. 手表触摸屏可直接点按/滑动/画圈；上/下键短按平移视口，长按上键到顶部、长按下键到底部；Select 单击主页；双击 Select 最近任务；长按 Select 切换竖屏/整屏；返回键发送 Android 返回。\n5. 镜像时手机屏幕上会显示手表的触摸轨迹（需要允许“悬浮窗”权限）；保持屏幕常亮需要允许修改系统设置。停止镜像后息屏时间恢复原值，轨迹自动消失。\n\n如果无法注入触摸：开启无障碍服务即可；没有无障碍时可授权 Shizuku 或使用 Root。\n\n说明：受 Pebble 的蓝牙 AppMessage 带宽限制，实际刷新率通常为 1–3 帧/秒，主要用于阅读与简单操作，不适合视频。</string>
+    <string name="help_text">1. 用 pebble install 安装 watchapp/Screen Mirror.pbw。\n2. 在手表上打开 Screen Mirror，保持 Pebble 手机应用在后台。\n3. 回到本应用点“开始镜像”，允许录屏。\n4. 手表触摸屏可直接点按/滑动/画圈；上/下键短按平移视口，长按上键到顶部、长按下键到底部；Select 单击主页；双击 Select 最近任务；长按 Select 切换竖屏/整屏；返回键发送 Android 返回。\n5. 镜像时手机屏幕上会显示手表的触摸轨迹（需要允许“悬浮窗”权限）；保持屏幕常亮需要允许修改系统设置。停止镜像后息屏时间恢复原值，轨迹自动消失。\n6. 下拉控制中心 → 编辑快捷开关，把“屏幕镜像”拖入：未镜像时点一下会打开录屏授权，镜像中点一下停止。\n\n如果无法注入触摸：开启无障碍服务即可；没有无障碍时可授权 Shizuku 或使用 Root。\n\n说明：受 Pebble 的蓝牙 AppMessage 带宽限制，实际刷新率通常为 1–3 帧/秒，主要用于阅读与简单操作，不适合视频。</string>
 
     <string name="allow_write_settings">允许修改系统设置（保持常亮）</string>
     <string name="allow_overlay">允许显示触摸轨迹（悬浮窗）</string>

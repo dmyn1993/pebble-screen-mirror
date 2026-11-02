@@ -28,6 +28,11 @@ public final class MirrorService extends Service {
     private ScreenCapture capture;
     private LegacyPebbleLink link;
     private MirrorController controller;
+    private static volatile boolean running;
+
+    public static boolean isRunning() {
+        return running;
+    }
 
     public static void start(Context context, int resultCode, Intent data) {
         Intent intent = new Intent(context, MirrorService.class)
@@ -47,11 +52,14 @@ public final class MirrorService extends Service {
         ScreenTimeoutManager.begin(this);
         TouchOverlayController.start(this);
         NotificationHelper.ensureChannel(this);
+        MirrorController.init(this);
         controller = MirrorController.get();
         controller.setCaptureErrorListener(this::stopSelf);
         link = new LegacyPebbleLink(this, MirrorController.WATCHAPP_UUID,
                 controller::onWatchMessage);
         controller.attachLink(link);
+        running = true;
+        MirrorTileService.requestRefresh(this);
     }
 
     @Override
@@ -146,6 +154,8 @@ public final class MirrorService extends Service {
 
     @Override
     public void onDestroy() {
+        running = false;
+        MirrorTileService.requestRefresh(this);
         ScreenTimeoutManager.end(this);
         TouchOverlayController.stop();
         // Tell the watch immediately; the normal queued status would be dropped

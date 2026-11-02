@@ -6,4 +6,5 @@
     <color name="mirror_primary_dark">#FF0B3D91</color>
     <color name="mirror_accent">#FFFFB000</color>
     <color name="mirror_surface">#FFF7F8FA</color>
+    <color name="ic_launcher_background">#FF0A1A2A</color>
 </resources>

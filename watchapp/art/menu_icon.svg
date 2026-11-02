@@ -1,13 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="25" height="25" viewBox="0 0 25 25">
   <!-- Watch straps -->
-  <rect x="8.5" y="0.8" width="8" height="4.2" rx="1.5" fill="#ffffff" stroke="#000000" stroke-width="1.1"/>
-  <rect x="8.5" y="20" width="8" height="4.2" rx="1.5" fill="#ffffff" stroke="#000000" stroke-width="1.1"/>
-  <!-- Watch body -->
-  <rect x="2.5" y="2.5" width="20" height="20" rx="5" fill="#ffffff" stroke="#000000" stroke-width="1.2"/>
-  <!-- Screen -->
-  <rect x="5.2" y="5.2" width="14.6" height="14.6" rx="2.4" fill="#000000"/>
-  <!-- Cast / screen mirror glyph -->
-  <rect x="6.6" y="15.3" width="4.3" height="3.5" rx="0.7" fill="#ffffff"/>
-  <path d="M 6.6 12.1 A 6.7 6.7 0 0 1 13.3 18.8" fill="none" stroke="#ffffff" stroke-width="1.7" stroke-linecap="round"/>
-  <path d="M 6.6 8.2 A 10.6 10.6 0 0 1 17.2 18.8" fill="none" stroke="#ffffff" stroke-width="1.7" stroke-linecap="round"/>
+  <rect x="3.6" y="8.5" width="4.2" height="2.8" rx="1.1" fill="#ffffff"/>
+  <rect x="3.6" y="20.9" width="4.2" height="2.8" rx="1.1" fill="#ffffff"/>
+
+  <!-- Watch body and screen with a control chevron -->
+  <rect x="1" y="11" width="9" height="10.5" rx="2.4" fill="#ffffff"/>
+  <rect x="2.7" y="13.1" width="5.6" height="6.3" rx="1" fill="#000000"/>
+  <path d="M4.3 14.7 L6.9 16.25 L4.3 17.8" fill="none" stroke="#ffffff"
+        stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Phone body and screen -->
+  <rect x="11" y="1.6" width="12.4" height="21.2" rx="2.4" fill="#ffffff"/>
+  <rect x="13" y="3.9" width="8.4" height="16.6" rx="1" fill="#000000"/>
+
+  <!-- Touch point on the phone screen -->
+  <circle cx="17.2" cy="9.4" r="1.8" fill="#ffffff"/>
 </svg>

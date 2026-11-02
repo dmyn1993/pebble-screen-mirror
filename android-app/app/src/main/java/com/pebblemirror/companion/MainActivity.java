@@ -37,6 +37,8 @@ public final class MainActivity extends AppCompatActivity implements MirrorContr
     private static final int REQ_PROJECTION = 100;
     private static final int REQ_NOTIFICATION = 101;
     private static final int REQ_SHIZUKU = 102;
+    public static final String ACTION_START_FROM_TILE =
+            "com.pebblemirror.companion.action.START_FROM_TILE";
 
     private MirrorController controller;
     private MirrorSettings settings;
@@ -67,6 +69,7 @@ public final class MainActivity extends AppCompatActivity implements MirrorContr
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
+        MirrorController.init(this);
         controller = MirrorController.get();
         settings = controller.getSettings();
         controller.addListener(this);
@@ -100,7 +103,26 @@ public final class MainActivity extends AppCompatActivity implements MirrorContr
 
         updateStatus();
         new Handler(Looper.getMainLooper()).postDelayed(this::updateStatus, 2000);
+        handleStartFromTile(getIntent());
     }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleStartFromTile(intent);
+    }
+
+    private void handleStartFromTile(Intent intent) {
+        if (intent == null || !ACTION_START_FROM_TILE.equals(intent.getAction())) {
+            return;
+        }
+        intent.setAction(null);
+        if (!controller.isMirroring()) {
+            beginMirroring();
+        }
+    }
+
     private void setupSpinners() {
         updatingSpinners = true;
         modeSpinner.setAdapter(adapter(R.array.mode_labels));

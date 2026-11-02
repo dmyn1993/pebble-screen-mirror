@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <defs>
+    <clipPath id="phone-screen">
+      <rect x="11.9" y="4.8" width="8.4" height="14.4" rx="1.2"/>
+    </clipPath>
+  </defs>
+
+  <!-- Watch straps -->
+  <rect x="3.5" y="9.9" width="4.2" height="2.3" rx="1" fill="#ffffff"/>
+  <rect x="3.5" y="21.8" width="4.2" height="2.2" rx="1" fill="#ffffff"/>
+
+  <!-- Watch body -->
+  <rect x="1.9" y="12" width="7.5" height="9.8" rx="2.1" fill="none"
+        stroke="#ffffff" stroke-width="1.5"/>
+  <path d="M4.2 14.4 L6.7 16.1 L4.2 17.8" fill="none" stroke="#ffffff"
+        stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Phone body -->
+  <rect x="10.2" y="1.9" width="12" height="20.2" rx="2.8" fill="none"
+        stroke="#ffffff" stroke-width="1.7"/>
+
+  <!-- Tap point and one ripple on the phone screen -->
+  <g clip-path="url(#phone-screen)">
+    <circle cx="16.1" cy="9.6" r="1.3" fill="#ffffff"/>
+    <circle cx="16.1" cy="9.6" r="3" fill="none" stroke="#ffffff" stroke-width="1"/>
+  </g>
+</svg>
