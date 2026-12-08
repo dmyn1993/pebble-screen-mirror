@@ -1,6 +1,9 @@
 package com.pebblemirror.companion.inject;
 
+import android.content.Context;
+
 import com.pebblemirror.companion.MirrorSettings;
+import com.pebblemirror.companion.R;
 
 /** Chooses the best available input injector for the current settings. */
 public final class InjectorFactory {
@@ -30,33 +33,39 @@ public final class InjectorFactory {
         }
     }
 
-    public static String describe(int mode) {
+    /** Localized description of the current (or auto-selected) injector. */
+    public static String describe(Context context, int mode) {
         switch (mode) {
             case MirrorSettings.INJECTOR_ACCESSIBILITY:
-                return "无障碍服务" + (AccessibilityInjector.isServiceAvailable()
-                        ? "（已开启）" : "（未开启）");
+                return context.getString(AccessibilityInjector.isServiceAvailable()
+                        ? R.string.injector_desc_accessibility_on
+                        : R.string.injector_desc_accessibility_off);
             case MirrorSettings.INJECTOR_SHIZUKU:
                 if (!ShizukuCompat.isBinderAlive()) {
-                    return "Shizuku（未运行）";
+                    return context.getString(R.string.injector_desc_shizuku_not_running);
                 }
-                return "Shizuku" + (ShizukuCompat.hasPermission() ? "（已授权）" : "（未授权）");
+                return context.getString(ShizukuCompat.hasPermission()
+                        ? R.string.injector_desc_shizuku_granted
+                        : R.string.injector_desc_shizuku_denied);
             case MirrorSettings.INJECTOR_ROOT:
                 if (ShellInjector.isRootCheckPending()) {
-                    return "Root（检测中）";
+                    return context.getString(R.string.injector_desc_root_checking);
                 }
-                return "Root" + (ShellInjector.isRootAvailable() ? "（可用）" : "（不可用）");
+                return context.getString(ShellInjector.isRootAvailable()
+                        ? R.string.injector_desc_root_available
+                        : R.string.injector_desc_root_unavailable);
             case MirrorSettings.INJECTOR_AUTO:
             default:
                 if (AccessibilityInjector.isServiceAvailable()) {
-                    return "自动（无障碍服务）";
+                    return context.getString(R.string.injector_desc_auto_accessibility);
                 }
                 if (ShizukuCompat.isAvailable()) {
-                    return "自动（Shizuku）";
+                    return context.getString(R.string.injector_desc_auto_shizuku);
                 }
                 if (ShellInjector.isRootAvailable()) {
-                    return "自动（Root）";
+                    return context.getString(R.string.injector_desc_auto_root);
                 }
-                return "自动（不可用；可切换到 Root 模式授权）";
+                return context.getString(R.string.injector_desc_auto_none);
         }
     }
 
@@ -83,7 +92,7 @@ public final class InjectorFactory {
 
         @Override
         public String describe() {
-            return "不可用";
+            return "Unavailable";
         }
 
         @Override

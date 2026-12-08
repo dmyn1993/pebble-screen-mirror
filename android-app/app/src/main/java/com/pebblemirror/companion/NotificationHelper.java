@@ -9,6 +9,8 @@ import android.content.Intent;
 
 import androidx.core.app.NotificationCompat;
 
+import com.pebblemirror.companion.capture.CaptureSource;
+
 /** Notification channel and the two notifications this app posts. */
 public final class NotificationHelper {
     public static final String CHANNEL_ID = "mirror_status";
@@ -29,7 +31,23 @@ public final class NotificationHelper {
         manager.createNotificationChannel(channel);
     }
 
-    public static Notification buildServiceNotification(Context context) {
+    /**
+     * @param captureKind one of the {@link CaptureSource#KIND_MEDIA_PROJECTION}
+     *                    constants; the active source after a fallback is passed
+     *                    as its own kind so the notification explains what is
+     *                    running.
+     */
+    public static Notification buildServiceNotification(Context context, int captureKind) {
+        int captureMode = kindToCaptureMode(captureKind);
+        int titleRes = R.string.notification_title;
+        int textRes = R.string.notification_text;
+        if (captureMode == MirrorSettings.CAPTURE_SHIZUKU) {
+            titleRes = R.string.notification_title_shizuku;
+        } else if (captureMode == MirrorSettings.CAPTURE_BLIND) {
+            titleRes = R.string.notification_title_blind;
+            textRes = R.string.notification_text_blind;
+        }
+
         Intent open = new Intent(context, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent openIntent = PendingIntent.getActivity(
@@ -44,8 +62,8 @@ public final class NotificationHelper {
 
         return new NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_menu_view)
-                .setContentTitle(context.getString(R.string.notification_title))
-                .setContentText(context.getString(R.string.notification_text))
+                .setContentTitle(context.getString(titleRes))
+                .setContentText(context.getString(textRes))
                 .setContentIntent(openIntent)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
@@ -53,6 +71,20 @@ public final class NotificationHelper {
                 .addAction(android.R.drawable.ic_menu_close_clear_cancel,
                         context.getString(R.string.notification_stop), stopIntent)
                 .build();
+    }
+
+    /** Map a {@link CaptureSource} kind to the matching capture setting mode. */
+    public static int kindToCaptureMode(int captureKind) {
+        switch (captureKind) {
+            case CaptureSource.KIND_SHIZUKU:
+                return MirrorSettings.CAPTURE_SHIZUKU;
+            case CaptureSource.KIND_BLIND:
+                return MirrorSettings.CAPTURE_BLIND;
+            case CaptureSource.KIND_MEDIA_PROJECTION:
+                return MirrorSettings.CAPTURE_PROJECTION;
+            default:
+                return MirrorSettings.CAPTURE_AUTO;
+        }
     }
 
     public static void showWatchOpened(Context context) {

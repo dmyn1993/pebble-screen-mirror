@@ -6,6 +6,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 
+import com.pebblemirror.companion.capture.CaptureSource;
 import com.pebblemirror.companion.capture.FrameEncoder;
 import com.pebblemirror.companion.capture.ScreenCapture;
 import com.pebblemirror.companion.capture.ViewportMapper;
@@ -46,7 +47,8 @@ public final class MirrorController {
 
     private MirrorSettings settings;
     private LegacyPebbleLink link;
-    private ScreenCapture capture;
+    private CaptureSource capture;
+    private int captureKind = -1;
 
     private int[] latestPixels;
     private int latestScaledWidth;
@@ -71,9 +73,12 @@ public final class MirrorController {
     private boolean forceKeyframe = true;
     private boolean sendingFrame;
     private long watchLastSeenMs;
+    // Watch-facing status strings stay ASCII: the Pebble firmware fonts used by
+    // the watchapp do not contain CJK glyphs, and the phone app is localized.
     private String statusText = "";
     private String watchStatus = "Start on phone";
     private Runnable captureErrorListener;
+    private boolean firstFrameLogged;
 
     private final Runnable heartbeatRunnable = new Runnable() {
         @Override
@@ -97,6 +102,7 @@ public final class MirrorController {
         this.appContext = context.getApplicationContext();
         this.settings = MirrorSettings.load(appContext);
         this.mode = settings.getMode();
+        this.watchStatus = "Start on phone";
         main.postDelayed(heartbeatRunnable, 5000);
     }
 
@@ -184,19 +190,34 @@ public final class MirrorController {
         });
     }
 
-    public void attachCapture(ScreenCapture newCapture) {
+    public void attachCapture(CaptureSource newCapture) {
+        attachCapture(newCapture, null);
+    }
+
+    /**
+     * @param note optional localized status line explaining a capture fallback
+     *             (for example "system capture failed, trying Shizuku capture").
+     */
+    public void attachCapture(CaptureSource newCapture, String note) {
         runOnMain(() -> {
             capture = newCapture;
+            captureKind = newCapture != null ? newCapture.getKind() : -1;
+            boolean blind = newCapture != null && newCapture.isBlind();
             mirroring = true;
             resetTouchTrail();
-            statusText = "镜像运行中";
-            watchStatus = "Mirroring";
+            statusText = note != null ? note : appContext.getString(
+                    blind ? R.string.status_text_blind_running : R.string.status_text_running);
+            watchStatus = blind ? "Blind mode" : "Mirroring";
+            firstFrameLogged = false;
+            Log.i(TAG, "capture attached kind=" + captureKind + " blind=" + blind);
             forceKeyframe = true;
             watchConfigured = false;
-            phoneWidth = newCapture.getPhoneWidth();
-            phoneHeight = newCapture.getPhoneHeight();
-            newCapture.setTargetFps(settings.getFps());
-            newCapture.setWatchConfig(watchWidth, watchHeight, mode);
+            phoneWidth = newCapture != null ? newCapture.getPhoneWidth() : 0;
+            phoneHeight = newCapture != null ? newCapture.getPhoneHeight() : 0;
+            if (newCapture != null) {
+                newCapture.setTargetFps(settings.getFps());
+                newCapture.setWatchConfig(watchWidth, watchHeight, mode);
+            }
             updateMaxOffset();
             sendConfig();
             sendStatus();
@@ -212,11 +233,12 @@ public final class MirrorController {
     public void detachCapture() {
         runOnMain(() -> {
             capture = null;
+            captureKind = -1;
             mirroring = false;
             resetTouchTrail();
             frameDirty = false;
             forceKeyframe = true;
-            statusText = "镜像已停止";
+            statusText = appContext.getString(R.string.status_text_stopped);
             watchStatus = "Start on phone";
             sendStatus();
             notifyChanged();
@@ -227,6 +249,7 @@ public final class MirrorController {
         runOnMain(() -> {
             Log.w(TAG, "capture error: " + message);
             capture = null;
+            captureKind = -1;
             mirroring = false;
             resetTouchTrail();
             frameDirty = false;
@@ -239,6 +262,14 @@ public final class MirrorController {
             if (listener != null) {
                 listener.run();
             }
+        });
+    }
+
+    /** Update the status line from outside (for example a fallback message). */
+    public void setStatusText(String text) {
+        runOnMain(() -> {
+            statusText = text == null ? "" : text;
+            notifyChanged();
         });
     }
 
@@ -383,6 +414,13 @@ public final class MirrorController {
         if (pixels == null || scaledWidth <= 0 || scaledHeight <= 0) {
             return;
         }
+        if (!firstFrameLogged) {
+            firstFrameLogged = true;
+            Log.i(TAG, "first capture frame kind=" + captureKind
+                    + " phone=" + phoneWidth + "x" + phoneHeight
+                    + " scaled=" + scaledWidth + "x" + scaledHeight
+                    + " watch=" + watchWidth + "x" + watchHeight);
+        }
         boolean phoneChanged;
         synchronized (pixelLock) {
             phoneChanged = this.phoneWidth != phoneWidth || this.phoneHeight != phoneHeight;
@@ -410,10 +448,22 @@ public final class MirrorController {
             viewportOffset = 0;
             return;
         }
+        if (isBlindCapture()) {
+            // Blind mode maps the whole watch face to the whole phone screen,
+            // so there is no viewport to pan.
+            maxOffset = 0;
+            viewportOffset = 0;
+            return;
+        }
         ViewportMapper.Scale geometry = ViewportMapper.compute(
                 w, h, watchWidth, watchHeight, mode);
         maxOffset = geometry.maxOffset;
         viewportOffset = ViewportMapper.clampOffset(viewportOffset, maxOffset);
+    }
+
+    private boolean isBlindCapture() {
+        CaptureSource current = capture;
+        return current != null && current.isBlind();
     }
 
     private void handleWatchTouch(int command, int watchX, int watchY, int durationMs) {
@@ -465,6 +515,11 @@ public final class MirrorController {
         if (phoneWidth <= 0 || phoneHeight <= 0) {
             return;
         }
+        CaptureSource current = capture;
+        if (current instanceof com.pebblemirror.companion.capture.BlindCapture) {
+            ((com.pebblemirror.companion.capture.BlindCapture) current)
+                    .onTouchPreview(command, watchX, watchY);
+        }
         int[] point = mapToPhone(watchX, watchY);
         if (command == WatchProtocol.TOUCH_DOWN) {
             TouchTrailOverlay.clear();
@@ -475,6 +530,11 @@ public final class MirrorController {
     private void handleWatchMode(int requested) {
         if (requested != WatchProtocol.MODE_VIEWPORT
                 && requested != WatchProtocol.MODE_FIT) {
+            return;
+        }
+        if (isBlindCapture()) {
+            // No viewport exists in blind mode; the synthetic image is
+            // watch-sized and always fits.
             return;
         }
         if (settings.getMode() == requested) {
@@ -589,14 +649,14 @@ public final class MirrorController {
     }
 
     private void reportNoInjector() {
-        statusText = "没有可用的操作注入方式，请开启无障碍服务或授权 Shizuku / Root";
+        statusText = appContext.getString(R.string.status_text_no_injector);
         notifyChanged();
     }
 
     public void injectTestTap() {
         runOnMain(() -> {
             if (phoneWidth <= 0 || phoneHeight <= 0) {
-                statusText = "还没有收到手机画面";
+                statusText = appContext.getString(R.string.status_text_no_frame);
                 notifyChanged();
                 return;
             }
@@ -606,6 +666,19 @@ public final class MirrorController {
     }
 
     private int[] mapToPhone(int watchX, int watchY) {
+        if (isBlindCapture()) {
+            // Whole watch face -> whole phone screen. Blind mode has no
+            // picture, so there is no aspect-correct framing to preserve.
+            int w = Math.max(1, phoneWidth);
+            int h = Math.max(1, phoneHeight);
+            int x = (int) Math.round((double) watchX * (w - 1)
+                    / Math.max(1, watchWidth - 1));
+            int y = (int) Math.round((double) watchY * (h - 1)
+                    / Math.max(1, watchHeight - 1));
+            x = Math.max(0, Math.min(w - 1, x));
+            y = Math.max(0, Math.min(h - 1, y));
+            return new int[]{x, y};
+        }
         ViewportMapper.Scale geometry = ViewportMapper.compute(
                 Math.max(1, phoneWidth), Math.max(1, phoneHeight),
                 watchWidth, watchHeight, mode);
@@ -635,13 +708,19 @@ public final class MirrorController {
             frameDirty = false;
         }
 
-        ViewportMapper.Scale geometry = ViewportMapper.compute(
-                Math.max(1, phoneW), Math.max(1, phoneH),
-                watchWidth, watchHeight, mode);
-        maxOffset = geometry.maxOffset;
-        viewportOffset = ViewportMapper.clampOffset(viewportOffset, maxOffset);
+        final boolean blind = isBlindCapture();
+        if (blind) {
+            maxOffset = 0;
+            viewportOffset = 0;
+        } else {
+            ViewportMapper.Scale geometry = ViewportMapper.compute(
+                    Math.max(1, phoneW), Math.max(1, phoneH),
+                    watchWidth, watchHeight, mode);
+            maxOffset = geometry.maxOffset;
+            viewportOffset = ViewportMapper.clampOffset(viewportOffset, maxOffset);
+        }
 
-        if (TouchOverlayController.isShowing()) {
+        if (!blind && TouchOverlayController.isShowing()) {
             TouchTrailOverlay.eraseFromFrame(pixels, scaledWidth, scaledHeight,
                     phoneW, phoneH);
         }
@@ -656,7 +735,7 @@ public final class MirrorController {
             encoder.reset();
             forceKeyframe = true;
             frameDirty = true;
-            statusText = "画面编码失败";
+            statusText = appContext.getString(R.string.status_text_encode_failed);
             notifyChanged();
             return;
         }
@@ -677,11 +756,16 @@ public final class MirrorController {
                     encoder.reset();
                     forceKeyframe = true;
                     frameDirty = true;
-                    statusText = "发送到手表失败";
+                    statusText = appContext.getString(R.string.status_text_send_failed);
                     notifyChanged();
-                } else if (!"镜像运行中".equals(statusText)) {
-                    statusText = "镜像运行中";
-                    notifyChanged();
+                } else {
+                    String runningText = appContext.getString(blind
+                            ? R.string.status_text_blind_running
+                            : R.string.status_text_running);
+                    if (!runningText.equals(statusText)) {
+                        statusText = runningText;
+                        notifyChanged();
+                    }
                 }
                 if (hasLatestFrame()) {
                     frameDirty = true;
@@ -693,7 +777,7 @@ public final class MirrorController {
             encoder.reset();
             forceKeyframe = true;
             frameDirty = true;
-            statusText = "发送到手表失败";
+            statusText = appContext.getString(R.string.status_text_send_failed);
             Log.e(TAG, "sendFrame failed", t);
             notifyChanged();
         }
@@ -769,8 +853,17 @@ public final class MirrorController {
         return statusText;
     }
 
+    /** One of {@link CaptureSource#KIND_MEDIA_PROJECTION} etc., or -1. */
+    public int getCaptureKind() {
+        return captureKind;
+    }
+
+    public boolean isBlindMode() {
+        return captureKind == CaptureSource.KIND_BLIND;
+    }
+
     public String getInjectorDescription() {
-        return InjectorFactory.describe(settings.getInjector());
+        return InjectorFactory.describe(appContext, settings.getInjector());
     }
 }
 

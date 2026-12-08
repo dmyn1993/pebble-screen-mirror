@@ -21,11 +21,13 @@ import android.widget.Toast;
 
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.widget.SwitchCompat;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 
 import com.google.android.material.appbar.MaterialToolbar;
 import com.google.android.material.button.MaterialButton;
+import com.pebblemirror.companion.capture.CaptureSource;
 import com.pebblemirror.companion.inject.AccessibilityInjector;
 import com.pebblemirror.companion.inject.ShizukuCompat;
 import com.pebblemirror.companion.inject.ShellInjector;
@@ -46,6 +48,7 @@ public final class MainActivity extends AppCompatActivity implements MirrorContr
     private TextView statusMirroring;
     private TextView statusWatch;
     private TextView statusInjector;
+    private TextView statusCapture;
     private TextView statusHint;
     private MaterialButton startButton;
     private MaterialButton accessibilityButton;
@@ -57,9 +60,11 @@ public final class MainActivity extends AppCompatActivity implements MirrorContr
     private Spinner ditherSpinner;
     private Spinner fpsSpinner;
     private Spinner injectorSpinner;
+    private Spinner captureSpinner;
+    private SwitchCompat blindFallbackSwitch;
     private boolean updatingSpinners;
 
-    private boolean pendingProjectionStart;
+    private boolean pendingPermissionStart;
 
     private final Shizuku.OnRequestPermissionResultListener shizukuPermissionListener =
             (requestCode, grantResult) -> runOnUiThread(this::updateStatus);
@@ -80,6 +85,7 @@ public final class MainActivity extends AppCompatActivity implements MirrorContr
         statusMirroring = findViewById(R.id.status_mirroring);
         statusWatch = findViewById(R.id.status_watch);
         statusInjector = findViewById(R.id.status_injector);
+        statusCapture = findViewById(R.id.status_capture);
         statusHint = findViewById(R.id.status_hint);
         startButton = findViewById(R.id.button_start_stop);
         accessibilityButton = findViewById(R.id.button_accessibility);
@@ -91,6 +97,8 @@ public final class MainActivity extends AppCompatActivity implements MirrorContr
         ditherSpinner = findViewById(R.id.spinner_dither);
         fpsSpinner = findViewById(R.id.spinner_fps);
         injectorSpinner = findViewById(R.id.spinner_injector);
+        captureSpinner = findViewById(R.id.spinner_capture);
+        blindFallbackSwitch = findViewById(R.id.switch_blind_fallback);
 
         setupSpinners();
         setupButtons();
@@ -129,11 +137,14 @@ public final class MainActivity extends AppCompatActivity implements MirrorContr
         ditherSpinner.setAdapter(adapter(R.array.dither_labels));
         fpsSpinner.setAdapter(adapter(R.array.fps_labels));
         injectorSpinner.setAdapter(adapter(R.array.injector_labels));
+        captureSpinner.setAdapter(adapter(R.array.capture_labels));
 
         modeSpinner.setSelection(settings.getMode() == 1 ? 1 : 0, false);
         ditherSpinner.setSelection(settings.getDither() == 1 ? 1 : 0, false);
         fpsSpinner.setSelection(fpsIndex(settings.getFps()), false);
         injectorSpinner.setSelection(settings.getInjector(), false);
+        captureSpinner.setSelection(settings.getCapture(), false);
+        blindFallbackSwitch.setChecked(settings.isBlindFallback());
         updatingSpinners = false;
 
         AdapterView.OnItemSelectedListener listener = new AdapterView.OnItemSelectedListener() {
@@ -153,6 +164,14 @@ public final class MainActivity extends AppCompatActivity implements MirrorContr
         ditherSpinner.setOnItemSelectedListener(listener);
         fpsSpinner.setOnItemSelectedListener(listener);
         injectorSpinner.setOnItemSelectedListener(listener);
+        captureSpinner.setOnItemSelectedListener(listener);
+
+        blindFallbackSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (updatingSpinners) {
+                return;
+            }
+            applySettingsFromSpinners();
+        });
     }
 
     private ArrayAdapter<CharSequence> adapter(int arrayRes) {
@@ -163,16 +182,23 @@ public final class MainActivity extends AppCompatActivity implements MirrorContr
     }
 
     private void applySettingsFromSpinners() {
+        int previousCapture = settings.getCapture();
         settings.setMode(modeSpinner.getSelectedItemPosition());
         settings.setDither(ditherSpinner.getSelectedItemPosition());
         settings.setFps(fpsForIndex(fpsSpinner.getSelectedItemPosition()));
         settings.setInjector(injectorSpinner.getSelectedItemPosition());
+        settings.setCapture(captureSpinner.getSelectedItemPosition());
+        settings.setBlindFallback(blindFallbackSwitch.isChecked());
         settings.save(this);
         if (settings.getInjector() == MirrorSettings.INJECTOR_ROOT) {
             // Ask for root only when the user explicitly selects it.
             ShellInjector.resetRootDetection();
             ShellInjector.detectRootAsync();
             new Handler(Looper.getMainLooper()).postDelayed(this::updateStatus, 2000);
+        }
+        if (previousCapture != settings.getCapture() && controller.isMirroring()) {
+            Toast.makeText(this, R.string.capture_changed_restart,
+                    Toast.LENGTH_SHORT).show();
         }
         controller.setSettings(settings);
         updateStatus();
@@ -230,7 +256,7 @@ public final class MainActivity extends AppCompatActivity implements MirrorContr
                 return;
             }
             if (ShizukuCompat.hasPermission()) {
-                Toast.makeText(this, "Shizuku 已授权", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, R.string.shizuku_authorized, Toast.LENGTH_SHORT).show();
                 return;
             }
             ShizukuCompat.requestPermission(REQ_SHIZUKU);
@@ -284,11 +310,40 @@ public final class MainActivity extends AppCompatActivity implements MirrorContr
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED) {
-            pendingProjectionStart = true;
+            pendingPermissionStart = true;
             ActivityCompat.requestPermissions(this,
                     new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIFICATION);
             return;
         }
+        startCaptureAccordingToSettings();
+    }
+
+    /** Start the capture source configured in the settings. */
+    private void startCaptureAccordingToSettings() {
+        int captureMode = settings.getCapture();
+        if (captureMode == MirrorSettings.CAPTURE_BLIND) {
+            MirrorService.startCapture(this, MirrorSettings.CAPTURE_BLIND);
+            Toast.makeText(this, R.string.capture_started_blind, Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (captureMode == MirrorSettings.CAPTURE_SHIZUKU) {
+            if (!ShizukuCompat.isAvailable()) {
+                if (settings.isBlindFallback()) {
+                    // Blind fallback is enabled: skip a doomed Shizuku attempt.
+                    MirrorService.startCapture(this, MirrorSettings.CAPTURE_BLIND);
+                    Toast.makeText(this, R.string.shizuku_capture_unavailable_fallback,
+                            Toast.LENGTH_LONG).show();
+                } else {
+                    Toast.makeText(this, R.string.shizuku_capture_requires,
+                            Toast.LENGTH_LONG).show();
+                }
+                return;
+            }
+            MirrorService.startCapture(this, MirrorSettings.CAPTURE_SHIZUKU);
+            Toast.makeText(this, R.string.capture_started_shizuku, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        // AUTO or PROJECTION both need the system capture consent first.
         launchProjectionConsent();
     }
 
@@ -307,7 +362,8 @@ public final class MainActivity extends AppCompatActivity implements MirrorContr
             }
             startActivityForResult(intent, REQ_PROJECTION);
         } catch (Throwable t) {
-            Toast.makeText(this, "无法启动录屏授权：" + t.getMessage(),
+            Toast.makeText(this,
+                    getString(R.string.projection_consent_failed, t.getMessage()),
                     Toast.LENGTH_LONG).show();
         }
     }
@@ -317,9 +373,9 @@ public final class MainActivity extends AppCompatActivity implements MirrorContr
                                            int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQ_NOTIFICATION) {
-            if (pendingProjectionStart) {
-                pendingProjectionStart = false;
-                launchProjectionConsent();
+            if (pendingPermissionStart) {
+                pendingPermissionStart = false;
+                startCaptureAccordingToSettings();
             }
         }
     }
@@ -329,7 +385,7 @@ public final class MainActivity extends AppCompatActivity implements MirrorContr
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_PROJECTION) {
             if (resultCode == Activity.RESULT_OK && data != null) {
-                MirrorService.start(this, resultCode, data);
+                MirrorService.startProjection(this, resultCode, data, settings.getCapture());
                 Toast.makeText(this, R.string.projection_started, Toast.LENGTH_SHORT).show();
             } else {
                 Toast.makeText(this, R.string.projection_denied, Toast.LENGTH_LONG).show();
@@ -362,12 +418,17 @@ public final class MainActivity extends AppCompatActivity implements MirrorContr
         if (isFinishing()) {
             return;
         }
-        if (modeSpinner != null && !updatingSpinners
-                && modeSpinner.getSelectedItemPosition() != settings.getMode()) {
-            updatingSpinners = true;
+        updatingSpinners = true;
+        if (modeSpinner.getSelectedItemPosition() != settings.getMode()) {
             modeSpinner.setSelection(settings.getMode(), false);
-            updatingSpinners = false;
         }
+        if (captureSpinner.getSelectedItemPosition() != settings.getCapture()) {
+            captureSpinner.setSelection(settings.getCapture(), false);
+        }
+        if (blindFallbackSwitch.isChecked() != settings.isBlindFallback()) {
+            blindFallbackSwitch.setChecked(settings.isBlindFallback());
+        }
+        updatingSpinners = false;
 
         boolean canWriteSettings = ScreenTimeoutManager.canWrite(this);
         if (writeSettingsButton != null) {
@@ -387,6 +448,7 @@ public final class MainActivity extends AppCompatActivity implements MirrorContr
                 ? R.string.status_watch_open : R.string.status_watch_waiting);
         statusInjector.setText(getString(R.string.status_injector,
                 controller.getInjectorDescription()));
+        statusCapture.setText(getString(R.string.status_capture, describeCapture()));
 
         if (!canWriteSettings && controller.isMirroring()) {
             statusHint.setText(R.string.keep_awake_denied);
@@ -397,12 +459,61 @@ public final class MainActivity extends AppCompatActivity implements MirrorContr
             statusHint.setText(detail == null || detail.isEmpty()
                     ? getString(R.string.status_hint) : detail);
         }
-        startButton.setText(controller.isMirroring()
-                ? R.string.stop_mirroring : R.string.start_mirroring);
+        if (controller.isMirroring()) {
+            startButton.setText(R.string.stop_mirroring);
+        } else if (settings.getCapture() == MirrorSettings.CAPTURE_BLIND) {
+            startButton.setText(R.string.start_blind);
+        } else {
+            startButton.setText(R.string.start_mirroring);
+        }
 
         accessibilityButton.setText(AccessibilityInjector.isServiceAvailable()
-                ? "无障碍手势已开启" : getString(R.string.enable_accessibility));
+                ? R.string.accessibility_enabled : R.string.enable_accessibility);
         shizukuButton.setText(ShizukuCompat.hasPermission()
-                ? "Shizuku 已授权" : getString(R.string.grant_shizuku));
+                ? R.string.shizuku_authorized : R.string.grant_shizuku);
+    }
+
+    /** Localized description of the configured or currently active screen source. */
+    private String describeCapture() {
+        String active = null;
+        if (controller.isMirroring()) {
+            int kind = controller.getCaptureKind();
+            if (kind == CaptureSource.KIND_MEDIA_PROJECTION) {
+                active = getString(R.string.capture_desc_projection);
+            } else if (kind == CaptureSource.KIND_SHIZUKU) {
+                active = getString(R.string.capture_desc_shizuku);
+            } else if (kind == CaptureSource.KIND_BLIND) {
+                active = getString(R.string.capture_desc_blind);
+            }
+        }
+        if (active == null) {
+            switch (settings.getCapture()) {
+                case MirrorSettings.CAPTURE_PROJECTION:
+                    active = getString(R.string.capture_desc_projection);
+                    break;
+                case MirrorSettings.CAPTURE_SHIZUKU:
+                    active = getString(R.string.capture_desc_shizuku);
+                    break;
+                case MirrorSettings.CAPTURE_BLIND:
+                    active = getString(R.string.capture_desc_blind);
+                    break;
+                case MirrorSettings.CAPTURE_AUTO:
+                default:
+                    active = getString(R.string.capture_desc_auto);
+                    break;
+            }
+            if (settings.getCapture() == MirrorSettings.CAPTURE_AUTO) {
+                return active;
+            }
+        }
+        if (active == null) {
+            active = getString(R.string.capture_desc_auto);
+        }
+        if (controller.isMirroring()
+                && settings.getCapture() == MirrorSettings.CAPTURE_AUTO
+                && controller.getCaptureKind() != -1) {
+            return getString(R.string.capture_desc_auto_active, active);
+        }
+        return active;
     }
 }

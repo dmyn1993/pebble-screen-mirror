@@ -20,4 +20,11 @@
         <item>@string/injector_shizuku</item>
         <item>@string/injector_root</item>
     </string-array>
+    <!-- Order must match MirrorSettings.CAPTURE_* values. -->
+    <string-array name="capture_labels">
+        <item>@string/capture_auto</item>
+        <item>@string/capture_projection</item>
+        <item>@string/capture_shizuku</item>
+        <item>@string/capture_blind</item>
+    </string-array>
 </resources>

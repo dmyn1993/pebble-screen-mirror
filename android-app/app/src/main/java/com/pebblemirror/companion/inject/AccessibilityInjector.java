@@ -126,7 +126,7 @@ public final class AccessibilityInjector implements GestureInjector {
 
     @Override
     public String describe() {
-        return "无障碍服务";
+        return "Accessibility";
     }
 
     @Override

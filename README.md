@@ -10,6 +10,17 @@
 2. **Shizuku**（shell 权限；Shevery 等兼容实现也可）
 3. **Root**（`su`）
 
+手机端画面来源支持三种（在应用设置里选择）：
+
+1. **系统录屏**（MediaProjection，默认）
+2. **Shizuku 截图**（shell `screencap`；其他 ROM 改过系统录屏、导致录屏失败/黑屏时使用）
+3. **盲操模式**（不传输画面，只保留触摸注入，作为兜底）
+
+“自动”会先尝试系统录屏，失败后自动改用 Shizuku 截图；如果 Shizuku 截图也失败
+且开启了“画面获取失败时自动切换盲操兜底”，就自动进入盲操模式：不镜像画面，只用
+手表触摸屏/按键操作手机。应用界面会**跟随手机系统语言自动显示中文或英文**，不需要
+手动切换。
+
 > **直接下载**：最新 APK / PBW 在
 > [Releases](https://github.com/dmyn1993/pebble-screen-mirror/releases/latest)。
 > 无需自己构建；源码构建见第 3–5 节。
@@ -48,7 +59,9 @@
                │ Android 广播（本机）
 ┌──────────────▼───────────────┐
 │ Pebble 屏幕镜像（本项目 APK）  │
-│  · MediaProjection 采集       │
+│  · 画面来源：MediaProjection  │
+│    或 Shizuku `screencap`     │
+│    或盲操兜底（不采集画面）    │
 │  · 缩放 / 抖动 / 8×8 tile     │
 │  · 帧差分、关键帧、背压        │
 │  · 触摸→手机坐标映射           │
@@ -80,10 +93,14 @@ pebble-screen-mirror/
 │   └── wscript
 ├── android-app/              # Android Studio / Gradle 工程（纯 Java）
 │   └── app/src/main/java/com/pebblemirror/companion/
+│       ├── capture/          # 系统录屏 / Shizuku 截图 / 盲操兜底
+│       ├── inject/           # 无障碍 / Shizuku / Root 注入
+│       └── pebble/           # PebbleKit Classic 广播桥
 ├── docs/
 │   ├── images/               # README 截图
 │   ├── ARCHITECTURE.md
-│   └── PROTOCOL.md
+│   ├── PROTOCOL.md
+│   └── CHANGELOG.md          # 各版本改动与真机调试清单
 ├── scripts/
 │   ├── build-android.ps1
 │   └── build-watchapp.sh
@@ -127,12 +144,16 @@ pebble-screen-mirror/
 
 ### 权限
 
-- 录屏：MediaProjection（每次开始镜像时系统弹窗确认）。
+- 录屏：MediaProjection（每次开始镜像时系统弹窗确认）。使用“盲操模式”或
+  “Shizuku 截图”时不需要 MediaProjection 授权。
 - 通知：Android 13+ 前台服务通知。
 - 操作注入（三选一）：
   - 无障碍服务：系统设置 → 无障碍 → Pebble 屏幕镜像。
   - Shizuku：安装并启动 Shizuku，授予本应用权限。
   - Root：Magisk / KernelSU 等提供 `su`。
+- Shizuku 截图：同上，需要 Shizuku 运行并授权本应用；截图通过 shell
+  `screencap -p` 完成，不需要 MediaProjection。
+- 悬浮窗 / 修改系统设置：可选，用于手机端触摸轨迹和保持常亮。
 - **LSPosed 不需要**；本项目没有使用 Xposed hook。若以后要做更底层的注入，可以再接入。
 
 ---
@@ -253,10 +274,14 @@ pebble install --adb <设备序列号> ScreenMirror-vX.Y.Z.pbw
    - **返回键**：Android 返回。
    - **长按返回键**：退出 watchapp（系统行为）。
 7. 手机端可设置：
+   - 画面来源：自动（系统录屏 → Shizuku 截图）/ 系统录屏 / Shizuku 截图 / 盲操模式
+   - 画面获取失败时自动切换盲操兜底（默认开启）
    - 取景：竖屏视口 / 整屏缩放（留黑边）
    - 黑白：直接阈值 / Atkinson 抖动
    - 刷新率上限：1 / 2 / 3 / 5 fps
    - 注入方式：自动 / 无障碍 / Shizuku / Root
+   注：切换“画面来源”后需要停止并重新开始镜像才生效；界面语言跟随系统语言
+   （中文系统显示中文，其他语言显示英文）。
 8. 保持常亮：首次使用先点状态卡下面的
    **“允许修改系统设置（保持常亮）”** 授权。镜像期间会把系统息屏时间临时设为
    “永不”，停止镜像（或服务退出）时恢复原值。没有授权时镜像仍能用，但手机可能
@@ -363,6 +388,43 @@ duration 正确，整条轨迹仍会被拉长。现在改用 `PathInjectorMain`�
 Android 14+ 代码已请求整个屏幕；如果某些 OEM 弹窗仍默认“单个应用”，点开
 下拉框改成 **整个屏幕**，否则只会镜像选中的应用，切到别的应用就黑屏/停住。
 
+### 系统录屏失败 / 黑屏 / 被 ROM 改过
+
+- 某些厂商 ROM 会修改系统录屏（MediaProjection）：授权后创建虚拟显示失败、
+  一直黑屏、或一开镜像就报“画面获取失败”。
+- 打开手机应用，把 **画面来源** 改成 **Shizuku 截图**，再重新开始镜像。需要：
+  1. 安装并启动 Shizuku（或 Shevery 等兼容实现）；
+  2. 在应用里点“授权 Shizuku”，在弹窗中允许；
+  3. 选“Shizuku 截图”后点“开始镜像”（不需要录屏授权弹窗）。
+- Shizuku 截图走 shell `screencap -p`，不受 OEM 对 MediaProjection 的修改影响；
+  首次会尝试长驻截图流，失败会自动改为逐帧截图。若需要排查，看：
+  ```powershell
+  adb logcat -s PebbleMirrorShizuku PebbleMirrorService
+  ```
+
+### Shizuku 截图也失败 / 盲操兜底
+
+- 如果 Shizuku 截图也拿不到画面（例如 Shizuku 被系统杀掉、没有 Shizuku 权限、
+  ROM 连 shell `screencap` 也限制），且设置里的
+  **“画面获取失败时自动切换盲操兜底”** 是打开的，应用会自动进入 **盲操模式**：
+  - 不再传输画面，也不需要录屏授权；
+  - 手表屏幕显示一张“盲操模式”触摸板（含触摸十字和轨迹）；
+  - 整块手表屏幕按比例对应整块手机屏幕，点按/滑动会注入到手机；
+  - 手表按键仍然可用：Select 主页、双击 Select 最近任务、返回键 Android 返回；
+  - 适合接电话、控制音乐、滑动解锁、简单确认等“看不到画面也能操作”的场景。
+- 也可以直接在“画面来源”里选 **盲操模式** 手动使用，作为兜底。
+- 盲操模式只需要触摸注入（无障碍 / Shizuku / Root 任一），不需要截图能力。
+- 注意：盲操时看不到手机屏幕内容，操作是按比例盲点的，请先在手机上摆好界面
+  （例如把要点的按钮放在大致位置），或用明显的大按钮/手势操作。
+
+### 界面语言
+
+- 应用界面自动跟随手机系统语言：中文系统显示中文，其他语言显示英文。
+- 如果系统语言是中文但仍显示英文，检查应用是否被系统“按应用设置语言”固定成
+  英文（设置 → 应用 → Pebble 屏幕镜像 → 语言），改回“跟随系统”。
+- 手表收到的状态文字仍是英文（`Start on phone` / `Mirroring` / `Blind mode`），
+  因为 Pebble 系统字体没有中文字形；盲操画面的中文是手机端画成图片发过去的。
+
 ### 手表上画面太黑 / 文字糊
 
 - 在“黑白处理”里选 **直接阈值**（默认），它比 Atkinson 更适合文字和 UI。
@@ -446,28 +508,26 @@ AGP、AndroidX、Material、Shizuku 等依赖。
   产物 `android-app/app/build/outputs/apk/debug/app-debug.apk`；
 - Android 单元测试 20 项全部通过（帧编码/位序、视口映射、触摸分类、
   Legacy JSON 编解码），`:app:lintDebug` 通过。
+- v1.2.0：中英文界面、Shizuku 截图画面来源、盲操兜底已在开发机上编译、
+  单元测试与 lint 全部通过（详见 [`docs/CHANGELOG.md`](docs/CHANGELOG.md)）。
 
-已在真实设备上完成端到端联调：
+v1.2.0 真机联调（OnePlus PKX110 / Android 16，详见 CHANGELOG 的“真机验证记录”）：
 
-- 手机：OnePlus PKX110，Android 16（SDK 36），1080×2344；
-- 手表：Pebble Time 2（emery）；
-- 官方 Pebble 应用 `coredevices.coreapp` 1.15.0.1；
-- 通过 `pebble install --adb <serial>` 把 PBW 安装到真实手表；
-- 手机端 `START` 广播成功拉起 watchapp；
-- 手表 `HELLO` → 手机 `CONFIG/STATUS` → 手表 `REQUEST` 的会话建立成功；
-- 真实手表上能持续显示手机画面（主屏、应用界面、第三方应用），
-  AppMessage 8K/7250 字节整帧被手表 ACK；
-- 手机端无障碍注入已验证：通过 shell 合成一个手表 `TOUCH` 命令，坐标从
-  watch(55,55) 映射到 phone(297,297)，`dispatchGesture` 完成并打开手机搜索页；
-- 路径回放已验证：合成一条 32 点 `PATH` 消息，手机端日志
-  `watch path 32 points, 1200ms`、`dispatchPath 32 points`，无障碍手势完成；
-- Shizuku（Shevery）路径也已用同一 32 点/1200ms 合成消息验证：
-  `PathInjectorMain` 通过 `app_process` 单进程注入，返回 `path-ok`，
-  命令总耗时 1480ms（含约 280ms 的 JVM 启动），轨迹本身按 1200ms 播放。
-  Root 模式复用同一个 helper；helper 不可用时才回退到 `input motionevent`。
+- 中文 / 英文界面随系统语言切换正常；
+- Shizuku 截图主策略 `screencap -p | base64` 流在两秒内出帧并持续工作；
+- 系统录屏正常；锁屏中断录屏后自动回退到 Shizuku 截图
+  （`capture fallback 1 -> 2`，前台服务类型从 `mediaProjection` 切到
+  `specialUse`），UI 显示“Shizuku 截图（自动）”；
+- 盲操模式的合成触摸板、整屏等比触摸映射和 Shizuku 注入已通过伪造
+  PebbleKit 广播端到端验证（伪造手表点击成功点中手机“停止镜像”按钮）；
+- Shizuku 授权被撤销时，开始镜像会自动改用盲操；
+- 停止后服务、通知、采集线程均正常清理。
 
 尚未自动化验证：
 
+- **Shizuku 截图运行中失败 → 盲操**：测试机上 Shizuku 以 Root 运行，
+  `adb shell` 无法强杀其 root 子进程，未能主动制造该故障；该路径与已验证的
+  回退分支共用同一套 `MirrorService.handleSourceFailure()` 逻辑。
 - 手表 **物理触摸屏/按键** 的实际手感、画圈/S 形路径（发送代码已通，
   但需要人在手表上画；手机端路径注入已用合成消息验证）；
 - Shizuku（Shevery）已验证：32 点/1200ms 合成路径经 `app_process` helper

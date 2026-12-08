@@ -16,6 +16,7 @@ import android.util.Log;
 import android.view.Display;
 import android.view.WindowManager;
 
+import com.pebblemirror.companion.R;
 import com.pebblemirror.companion.protocol.WatchProtocol;
 
 import java.nio.ByteBuffer;
@@ -26,20 +27,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * watch geometry and hands ARGB pixels to the controller. All image work runs
  * on a dedicated HandlerThread.
  */
-public final class ScreenCapture {
+public final class ScreenCapture implements CaptureSource {
     private static final String TAG = "PebbleMirrorCapture";
     private static final int MAX_CAPTURE_WIDTH = 480;
 
-    public interface FrameCallback {
-        void onScaledFrame(int[] pixels, int scaledWidth, int scaledHeight,
-                           int phoneWidth, int phoneHeight);
-
-        void onCaptureError(String message);
-    }
-
     private final Context context;
     private final MediaProjection projection;
-    private final FrameCallback callback;
+    private final CaptureSource.Callback callback;
     private final AtomicBoolean processing = new AtomicBoolean(false);
 
     private HandlerThread thread;
@@ -63,9 +57,10 @@ public final class ScreenCapture {
     private volatile boolean stopped;
     private boolean released;
     private boolean errorReported;
+    private boolean firstFrameLogged;
     private Bitmap lastCaptureBitmap;
 
-    public ScreenCapture(Context context, MediaProjection projection, FrameCallback callback,
+    public ScreenCapture(Context context, MediaProjection projection, CaptureSource.Callback callback,
                          int watchWidth, int watchHeight, int mode, int fps) {
         this.context = context.getApplicationContext();
         this.projection = projection;
@@ -76,6 +71,7 @@ public final class ScreenCapture {
         setTargetFps(fps);
     }
 
+    @Override
     public void start() {
         thread = new HandlerThread("pebble-mirror-capture");
         thread.start();
@@ -85,7 +81,7 @@ public final class ScreenCapture {
             @Override
             public void onStop() {
                 if (!stopped) {
-                    reportError("录屏已停止");
+                    reportError(context.getString(R.string.capture_error_projection_stopped));
                 }
                 releaseInternal(false);
             }
@@ -120,6 +116,7 @@ public final class ScreenCapture {
         });
     }
 
+    @Override
     public void stop() {
         if (stopped) {
             return;
@@ -133,11 +130,13 @@ public final class ScreenCapture {
         }
     }
 
+    @Override
     public void setTargetFps(int fps) {
         targetFps = Math.max(1, Math.min(5, fps));
         minFrameIntervalMs = 1000L / targetFps;
     }
 
+    @Override
     public void setWatchConfig(int width, int height, int newMode) {
         boolean changed = width != watchWidth || height != watchHeight || newMode != mode;
         watchWidth = width;
@@ -148,6 +147,7 @@ public final class ScreenCapture {
         }
     }
 
+    @Override
     public void requestRerender() {
         Handler h = handler;
         if (h == null || stopped) {
@@ -161,12 +161,24 @@ public final class ScreenCapture {
         });
     }
 
+    @Override
     public int getPhoneWidth() {
         return phoneWidth;
     }
 
+    @Override
     public int getPhoneHeight() {
         return phoneHeight;
+    }
+
+    @Override
+    public int getKind() {
+        return KIND_MEDIA_PROJECTION;
+    }
+
+    @Override
+    public boolean isBlind() {
+        return false;
     }
 
     private final Runnable recreateRunnable = () -> {
@@ -180,22 +192,9 @@ public final class ScreenCapture {
     };
 
     private void readDisplaySize() {
-        try {
-            DisplayManager displayManager =
-                    (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
-            Display display = displayManager.getDisplay(Display.DEFAULT_DISPLAY);
-            DisplayMetrics metrics = new DisplayMetrics();
-            display.getRealMetrics(metrics);
-            phoneWidth = Math.max(1, metrics.widthPixels);
-            phoneHeight = Math.max(1, metrics.heightPixels);
-        } catch (Throwable t) {
-            WindowManager wm = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
-            DisplayMetrics metrics = new DisplayMetrics();
-            //noinspection deprecation
-            wm.getDefaultDisplay().getRealMetrics(metrics);
-            phoneWidth = Math.max(1, metrics.widthPixels);
-            phoneHeight = Math.max(1, metrics.heightPixels);
-        }
+        int[] size = CaptureFrames.readDisplaySize(context);
+        phoneWidth = size[0];
+        phoneHeight = size[1];
     }
 
     private void configureDimensions() {
@@ -224,11 +223,14 @@ public final class ScreenCapture {
                     null,
                     handler);
             if (virtualDisplay == null) {
-                reportError("无法创建录屏虚拟显示");
+                reportError(context.getString(R.string.capture_error_virtual_display));
+            } else {
+                Log.i(TAG, "MediaProjection capture started "
+                        + captureWidth + "x" + captureHeight);
             }
         } catch (Throwable t) {
             Log.e(TAG, "createVirtualDisplay failed", t);
-            reportError("创建录屏失败：" + t.getMessage());
+            reportError(context.getString(R.string.capture_error_create, t.getMessage()));
         }
     }
 
@@ -252,6 +254,11 @@ public final class ScreenCapture {
             try {
                 Bitmap bitmap = imageToBitmap(image);
                 lastFrameMs = now;
+                if (!firstFrameLogged) {
+                    firstFrameLogged = true;
+                    Log.i(TAG, "first MediaProjection frame " + bitmap.getWidth()
+                            + "x" + bitmap.getHeight());
+                }
                 if (lastCaptureBitmap != null && lastCaptureBitmap != bitmap) {
                     lastCaptureBitmap.recycle();
                 }
@@ -262,7 +269,7 @@ public final class ScreenCapture {
             }
         } catch (Throwable t) {
             Log.e(TAG, "frame processing failed", t);
-            reportError("处理屏幕帧失败：" + t.getMessage());
+            reportError(context.getString(R.string.capture_error_frame, t.getMessage()));
         } finally {
             if (image != null) {
                 image.close();

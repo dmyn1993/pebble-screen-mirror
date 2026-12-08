@@ -23,30 +23,36 @@
 | 类 | 职责 |
 |---|---|
 | `MirrorApp` | 初始化 `MirrorController`、通知渠道、Root 探测 |
-| `MainActivity` | 录屏授权、状态、设置、Shizuku/无障碍入口 |
-| `MirrorService` | 前台服务；持有 MediaProjection、`ScreenCapture`、`LegacyPebbleLink` |
+| `MainActivity` | 录屏授权、状态、设置（画面来源/盲操兜底/Shizuku）、入口 |
+| `MirrorService` | 前台服务；选择并持有画面来源、`LegacyPebbleLink`；负责失败回退链 |
 | `ScreenTimeoutManager` | 镜像时临时把系统息屏时间设为“永不”，停止/异常退出后恢复原值 |
 | `TouchTrailOverlay` | 手机坐标的触摸轨迹状态，约 3 秒过期 |
 | `TouchOverlayController` / `TouchTrailView` | 手机屏幕悬浮窗画轨迹；镜像编码前擦除同一轨迹区域 |
-| `ScreenCapture` | VirtualDisplay + ImageReader；缩放；回调 ARGB 像素 |
+| `CaptureSource` | 画面来源接口：MediaProjection / Shizuku / 盲操 |
+| `ScreenCapture` | MediaProjection：VirtualDisplay + ImageReader；缩放；回调 ARGB 像素 |
+| `ShizukuScreenCapture` | Shizuku 截图：`screencap -p` 流（优先）或逐帧拉取（回退） |
+| `BlindCapture` | 盲操兜底：不采集画面，生成 200×228 触摸板图片，触摸映射到整块手机屏幕 |
+| `CaptureFrames` | 真实显示尺寸读取、整屏 Bitmap 缩放公共逻辑 |
 | `FrameEncoder` | 1-bit 抖动、LSB-first 打包、8×8 tile、帧差分 |
 | `ViewportMapper` | 视口/整屏几何、触摸坐标映射 |
-| `MirrorController` | 会话状态、帧发送、触摸手势、心跳、UI 通知 |
+| `MirrorController` | 会话状态、帧发送、触摸手势、心跳、UI 通知、盲操全屏映射 |
 | `LegacyPebbleLink` | PebbleKit Classic 广播、JSON、ACK/NACK、发送队列 |
 | `WatchProtocol` | AppMessage key/kind、tile 分块、CONFIG/STATUS |
 | `WatchValue` | 轻量 AppMessage 值模型 |
 | `AccessibilityInjector` / `ShellInjector` / `InjectorFactory` | 三种注入方式 |
 | `PathInjectorMain` | app_process helper：Shizuku/Root 单进程、按真实时长注入路径 |
 | `MirrorAccessibilityService` | 可选的无障碍手势服务 |
-| `ShizukuCompat` | Shizuku binder/权限/shell 封装 |
+| `ShizukuCompat` | Shizuku binder/权限/shell 封装（含二进制命令与长驻进程） |
 | `TouchGesture` | down/move/up → tap/long-press/swipe（手表已先判 tap/long 时作为回退） |
 
 ## 2. 数据流
 
 ```
-MediaProjection
-  → ImageReader (480×H)
-  → Bitmap
+CaptureSource（三选一）
+  ├─ ScreenCapture：MediaProjection → ImageReader (480×H) → Bitmap
+  ├─ ShizukuScreenCapture：Shizuku shell `screencap -p | base64` 文本流
+  │     → 解码 PNG → Bitmap（失败时逐帧 `screencap -p` 拉取）
+  └─ BlindCapture：不采集；生成 200×228 触摸板 Bitmap（含触摸点/轨迹）
   → createScaledBitmap (watchW × scaledH，竖屏视口下 200×444)
   → int[] ARGB
   → MirrorController.onScaledFrame
@@ -63,6 +69,18 @@ MediaProjection
   → 手表 staging bitmap
   → FINAL：staging → display → layer_mark_dirty
 ```
+
+失败回退链（`MirrorService.chooseFallback`）：
+
+```
+系统录屏失败 ──(自动模式且 Shizuku 可用)──→ Shizuku 截图失败 ──(盲操兜底开启)──→ 盲操
+     └──────────────(盲操兜底开启)──────────────────────────────────────────────↑
+```
+
+盲操模式没有画面，但继续通过 PebbleKit 发送 `CONFIG/STATUS`（`flags=1`）让手表保持
+连接；手表触摸仍然走 `TOUCH/PATH/PREVIEW`，映射为“整块手表屏幕 = 整块手机屏幕”。
+`BlindCapture` 生成一张 200×228 的合成图（盲操模式标题、三等分参考线、触摸十字和
+轨迹），通过原有的 `KIND_FRAME` 通道发送，所以 **watchapp 不需要升级**。
 
 反向：
 
@@ -125,7 +143,11 @@ watchapp 不声明 `companionApp`、不带 PKJS 时，`CompanionAppLifecycleMana
 | 线程 | 工作 |
 |---|---|
 | Android main | `MirrorController` 状态、编码/发送调度、UI 回调、广播接收 |
-| `pebble-mirror-capture` HandlerThread | ImageReader 回调、Bitmap 转换、缩放 |
+| `pebble-mirror-capture` HandlerThread | MediaProjection ImageReader 回调、Bitmap 转换、缩放 |
+| `pebble-shizuku-capture` HandlerThread | Shizuku 截图策略切换、看门狗、逐帧拉取调度 |
+| `pebble-shizuku-stream` 线程 | 读取 `screencap -p \| base64` 文本流并解码 |
+| `pebble-shizuku-pull` 线程池 | 逐帧 `screencap -p` 二进制拉取回退 |
+| `pebble-blind-capture` HandlerThread | 合成触摸板图片的绘制与回调 |
 | `PebbleMirrorShell` 单线程池 | Shizuku/Root shell 命令串行执行 |
 | 无障碍主线程 | `dispatchGesture` / `performGlobalAction` |
 
@@ -145,7 +167,29 @@ watchapp 不声明 `companionApp`、不带 PKJS 时，`CompanionAppLifecycleMana
 - 手机缩放图：200×444×4 ≈ 355KB；采集 bitmap：480×1067×4 ≈ 2MB，单帧生命周期。
 - 帧差分后，静态页面通常 0 tile；滚动/翻页时才发送大量 tile。
 
-## 6. 权限与注入
+## 6. 权限、画面来源与注入
+
+画面来源（`MirrorService` 选择，失败自动回退；可在应用设置“画面来源”里固定）：
+
+```
+CaptureSource
+  ├─ ScreenCapture：MediaProjection（每次开始镜像时系统授权）
+  │    前台服务类型：mediaProjection
+  ├─ ShizukuScreenCapture：Shizuku shell 截屏，不需要 MediaProjection 授权
+  │    前台服务类型：specialUse（Android 14+）
+  │    主策略：一条长驻 shell 循环 `screencap -p | base64`，按行读帧
+  │    回退：逐帧 `screencap -p` 读二进制 PNG（约每帧一次进程启动）
+  └─ BlindCapture：不采集，只保留注入（盲操兜底）
+```
+
+- Shizuku 截图用于系统录屏被 OEM ROM 修改/阻止、或系统录屏授权后拿不到画面的
+  设备。它把 PNG 经 Shizuku 的 shell 管道传回应用；应用解码、缩放成手表画面。
+  读取不到画面超过 8 秒会切换逐帧拉取，再失败才上报错误并进入回退链。
+- 盲操模式下前台服务不申请 MediaProjection，避免系统收回录屏类型的前台服务；
+  Android 14+ 使用 `specialUse` 前台服务类型（manifest 里声明 subtype）。
+- 不需要 root；盲操只需要已有的触摸注入方式（无障碍 / Shizuku / Root 任一）。
+
+注入：
 
 ```
 InjectorFactory.create(settings.injector)
@@ -171,7 +215,17 @@ InjectorFactory.create(settings.injector)
   `PathInjectorMain` 也用一个 `app_process` 进程按 `DURATION` 分段时间注入，
   不再受逐点 shell 启动开销影响；`input motionevent` 只作为兼容回退。
 
-## 7. 可扩展点
+## 7. 本地化
+
+- 手机端 UI 文案全部放在资源里：`res/values/strings.xml` 是英文默认值，
+  `res/values-zh/strings.xml` 是简体中文。Android 会随系统语言自动选资源，
+  无需应用内切换开关。
+- 手表收到的 `STATUS/CONFIG` 文本保持 ASCII（`Start on phone` / `Mirroring` /
+  `Blind mode` / `Capture error`），因为 Pebble 系统字体没有 CJK 字形；
+  盲操模式的合成画面在手机端绘制，可以正常显示中文。
+- 日志、AppMessage 键值等非 UI 文本不参与本地化。
+
+## 8. 可扩展点
 
 - 支持 `flint`（144×168）只需在 `package.json` 的 `targetPlatforms` 增加
   `"flint"`；C 代码已用动态宽高，触摸 API 在 flint 上也可用。
