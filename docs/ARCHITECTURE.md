@@ -45,6 +45,23 @@
 | `ShizukuCompat` | Shizuku binder/权限/shell 封装（含二进制命令与长驻进程） |
 | `TouchGesture` | down/move/up → tap/long-press/swipe（手表已先判 tap/long 时作为回退） |
 
+### 画面采集（`capture/` + `shizuku/`）
+
+- `ShizukuVideoCapture` + `shizuku.ScreenCaptureMain`（app_process helper）：
+  隐藏 API 镜像物理屏幕 → 硬件 H.264 编码 → stdout 裸 Annex-B；
+  App 侧 `H264AccessUnitParser` 组帧、`H264VideoDecoder` 硬解到
+  `ImageReader(YUV_420_888)`，再转 ARGB/缩放；
+- `ScreenCapture`（MediaProjection）、`ShizukuScreenCapture`（shell screencap）、
+  `BlindCapture`（合成触摸板）作为兼容/兜底来源；
+- 所有来源统一实现 `CaptureSource`，由 `MirrorService` 维护回退链。
+
+### 传输（`pebble/`）
+
+- `WatchLink` 接口：`PebbleKit2Link`（并发，Binder）与 `LegacyPebbleLink`
+  （串行，本机广播）两种实现；`MirrorController` 按会话状态自动选择；
+- `PebbleKit2ListenerService` + `PebbleKit2Client`：PebbleKit2 Binder 两端；
+- `WatchProtocol` / `FrameEncoder`：AppMessage 字典与 tile 差分/抖动。
+
 ## 2. 数据流
 
 ```
@@ -102,41 +119,36 @@ CaptureSource（三选一）
   → 官方应用 → 手表
 ```
 
-## 3. 为什么不用 PebbleKit2 / PKJS
+## 3. 传输层：PebbleKit2（首选）与 Legacy 广播（兜底）
 
-### PebbleKit2
+v1.2.x 为了避免官方应用里 PebbleKit2 发送端支持不完整，watchapp 故意不声明
+`companionApp`，只走 PebbleKit Classic。v1.3.0 起官方应用（`coredevices.coreapp`
+2.1+）已完整支持 PebbleKit2 双向 AppMessage，因此改为：
 
-`mobileapp/libpebble3/.../PebbleKit2.kt` 里，官方应用在 watchapp 声明
-`companionApp` 时会创建 `PebbleKit2`。它通过 `DefaultPebbleListenerConnector`
-把 **手表 → 伴侣应用** 的消息送到伴侣应用的 `BasePebbleListenerService`，这部分
-是完整的。
+- **watchapp `package.json` 声明 `pebble.companionApp.android.apps`**，构建时 SDK
+  会把该字段原样写进 `appinfo.json`；
+- 官方应用检测到该声明后，为该 watchapp 创建 `PebbleKit2` 会话；
+- Android 端实现 PebbleKit2 的 Binder 两端：
+  - `PebbleKit2ListenerService`：实现
+    `io.rebble.pebblekit2.common.UniversalRequestResponse` AIDL，接收官方应用的
+    “app opened/closed” 与手表 AppMessage，并回 `ReceiveResult.ACK/NACK`；
+  - `PebbleKit2Client`：绑定官方应用的
+    `io.rebble.pebblekit2.SEND_DATA_TO_WATCH` 服务，发送
+    `SEND_DATA_TO_WATCH` / `START_APP` 请求；
+  - 协议格式是 `Bundle`（键如 `ACTION`、`WATCHAPP_UUID`、`DATA_DICTIONARY`、
+    `TRANSMISSION_RESULTS`），字典值以 `<key>_TYPE` / `<key>_VALUE` 编码。
+- 官方应用对每个 Binder 请求 `coroutineScope.launch` 处理，因此多条 AppMessage
+  可以同时在途；Android 端最多保留 3 帧在途，实现低延迟流水线。
+- 如果安装的是旧 PBW（没有 `companionApp`），官方应用仍走 Legacy 广播；
+  本应用检测不到 PebbleKit2 会话时自动使用 `LegacyPebbleLink`，功能不变。
 
-但反向的 **伴侣应用 → 手表** 需要伴侣应用绑定官方应用里一个 action 为
-`io.rebble.pebblekit2.SEND_DATA_TO_WATCH` 的 `BasePebbleSenderReceiver` 服务。
-在当前 `mobileapp` 仓库的 manifest 和代码里没有找到这个服务的具体实现；
-`server` AAR 只提供抽象基类。因此 `DefaultPebbleSender.sendDataToPebble()` 很可能
-返回 null，无法推画面。
+`KEY_TILE_START` 的语义是**帧内 chunk 偏移**（首个 chunk 为 0），不是 tile 全局
+索引；手表端用它判断首个 chunk 是否丢失。旧实现误填全局索引，会导致手表端每帧
+误判丢包并请求关键帧，v1.3.0 已修复（见 PROTOCOL §3）。
 
 ### PKJS
 
-PKJS 可以在手机端运行 JS，并通过 `Pebble.sendAppMessage()` 推消息，也能反向。
-但它需要一个本地 HTTP/WebSocket 服务，且官方应用把 PKJS 放在 WebView 里；这增加
-了一层不必要的桥接和权限/明文流量问题。更重要的是：一旦 watchapp 带 PKJS，官方
-应用仍会同时创建 `PebbleKitClassic`（`appMessageToMultipleCompanions` 默认 true），
-两条路径都可能收到手表消息，需要去重。
-
-### PebbleKit Classic
-
-`PebbleKitClassic` 在官方应用里同时实现两个方向：
-
-- `launchIncomingAppMessageHandler`：手表消息 → `com.getpebble.action.app.RECEIVE`
-  广播；
-- `launchOutgoingAppMessageHandlers`：监听 `SEND` 广播 → 发到手表，监听
-  `ACK`/`NACK` → 回复手表，发 `RECEIVE_ACK`/`RECEIVE_NACK`。
-
-watchapp 不声明 `companionApp`、不带 PKJS 时，`CompanionAppLifecycleManager` 会走
-`legacyPebbleKitEnabled` 分支，创建 `PebbleKitClassic`（默认开启）。这是当前
-唯一能稳定双向通信的官方路径。
+不使用。watchapp 不需要配置页/JS 逻辑，直接走 companion app。
 
 ## 4. 线程模型
 
@@ -166,6 +178,14 @@ watchapp 不声明 `companionApp`、不带 PKJS 时，`CompanionAppLifecycleMana
 - 手表 bitmap：`28 * 228 * 2 ≈ 12.8KB`；app RAM 约 5.8KB + 位图堆。
 - 手机缩放图：200×444×4 ≈ 355KB；采集 bitmap：480×1067×4 ≈ 2MB，单帧生命周期。
 - 帧差分后，静态页面通常 0 tile；滚动/翻页时才发送大量 tile。
+
+## 5.1 并发与背压（v1.3.0）
+
+- PebbleKit2 链路最多 3 帧在途（`MirrorController.maxFramesInFlight`）；
+  Legacy 链路仍为 1 帧，因为官方应用的广播收集器串行处理；
+- 采集端最多保留“最新一帧”（latest-wins），发送慢时直接丢旧帧；
+- Shizuku 视频输入侧维护 AU 解析缓冲；解码器输入队列超过 60 个非关键帧时丢弃；
+- 帧率上限 1–15 fps 可调，实际帧率由 BLE 带宽与官方应用决定。
 
 ## 6. 权限、画面来源与注入
 

@@ -10,23 +10,31 @@
 2. **Shizuku**（shell 权限；Shevery 等兼容实现也可）
 3. **Root**（`su`）
 
-手机端画面来源支持三种（在应用设置里选择）：
+手机端画面来源支持四种（在应用设置里选择）：
 
-1. **系统录屏**（MediaProjection，默认）
-2. **Shizuku 截图**（shell `screencap`；其他 ROM 改过系统录屏、导致录屏失败/黑屏时使用）
-3. **盲操模式**（不传输画面，只保留触摸注入，作为兜底）
+1. **Shizuku 视频（最高帧率，推荐）**：通过 Shizuku 启动 `app_process` helper，
+   用隐藏 API 创建镜像虚拟显示，硬件 H.264 编码后经管道回传，App 内硬件解码。
+   无 MediaProjection 授权弹窗、无锁屏中断、可跑满 15 fps 上限。
+2. **系统录屏**（MediaProjection）：不需要 Shizuku，但受 OEM ROM 修改影响。
+3. **Shizuku 截图**（shell `screencap`；视频/系统录屏都不可用时的兼容兜底）。
+4. **盲操模式**（不传输画面，只保留触摸注入，作为最终兜底）。
 
-“自动”会先尝试系统录屏，失败后自动改用 Shizuku 截图；如果 Shizuku 截图也失败
-且开启了“画面获取失败时自动切换盲操兜底”，就自动进入盲操模式：不镜像画面，只用
-手表触摸屏/按键操作手机。应用界面会**跟随手机系统语言自动显示中文或英文**，不需要
-手动切换。
+“自动”在 Shizuku 已授权时优先用 **Shizuku 视频**，否则用系统录屏；视频失败会
+自动回退到 Shizuku 截图，再失败且开启了“画面获取失败时自动切换盲操兜底”就进入
+盲操模式。应用界面会**跟随手机系统语言自动显示中文或英文**，不需要手动切换。
+
+> **v1.3.0 需要同时升级手表 PBW**：新版 PBW 在 `package.json` 里声明了
+> `companionApp`，官方 Pebble App 会为它启用 **PebbleKit2** 传输；手机端据此把
+> 多条 AppMessage 并发发送（不再逐条等 ACK）。实测手表帧率从约 1–2 fps 提升到
+> 滚动时 **5–9 fps**。旧 PBW 仍能用（自动回退到 Legacy 广播），但只有约 1–2 fps。
 
 > **直接下载**：最新 APK / PBW 在
 > [Releases](https://github.com/dmyn1993/pebble-screen-mirror/releases/latest)。
 > 无需自己构建；源码构建见第 3–5 节。
 
-> 受 Pebble 蓝牙 AppMessage 带宽限制，实际刷新率通常为 **1–3 帧/秒**。它适合阅读
-> 通知、聊天、网页和做简单点击/滑动，不适合视频或游戏。
+> 帧率受 Pebble 蓝牙 AppMessage 带宽限制：新版 PBW + PebbleKit2 下，静态页面只在
+> 内容变化时发送（几乎不占带宽），滚动/翻页约 **5–9 fps**；播放视频仍不适合。
+> 旧 PBW 或官方 App 不支持 PebbleKit2 时回退到 Legacy 广播，约 **1–2 fps**。
 
 ## 图标
 
@@ -41,42 +49,50 @@
 ## 1. 架构
 
 ```
-┌──────────────────────────────┐
-│ Pebble Time 2 (emery)        │
-│  Screen Mirror watchapp (C)  │
-│  · 1-bit GBitmap 200×228     │
-│  · touch_service 原始触摸     │
-│  · 上/下键平移、Select 主页  │
-└──────────────┬───────────────┘
-               │ AppMessage（8K，二进制 tile）
-┌──────────────▼───────────────┐
-│ 官方 Pebble 手机应用          │
-│ coredevices.coreapp          │
-│ PebbleKit Classic 广播桥      │
-│  · SEND / RECEIVE             │
-│  · ACK / NACK                 │
-└──────────────┬───────────────┘
-               │ Android 广播（本机）
-┌──────────────▼───────────────┐
-│ Pebble 屏幕镜像（本项目 APK）  │
-│  · 画面来源：MediaProjection  │
-│    或 Shizuku `screencap`     │
-│    或盲操兜底（不采集画面）    │
-│  · 缩放 / 抖动 / 8×8 tile     │
-│  · 帧差分、关键帧、背压        │
-│  · 触摸→手机坐标映射           │
-│  · 无障碍 / Shizuku / Root 注入│
-└──────────────────────────────┘
+┌───────────────────────────────────┐
+│ Pebble Time 2 (emery)             │
+│  Screen Mirror watchapp (C)       │
+│  · 1-bit GBitmap 200×228          │
+│  · 差分 tile / 关键帧             │
+│  · touch_service 原始触摸         │
+│  · 上/下键平移、Select 主页       │
+└───────────────┬───────────────────┘
+                │ AppMessage（8K，二进制 tile）
+┌───────────────▼───────────────────┐
+│ 官方 Pebble 手机应用               │
+│ coredevices.coreapp               │
+│  · PBW 声明 companionApp 时启用    │
+│    PebbleKit2（并发请求、低延迟）  │
+│  · 否则走 Legacy PebbleKit 广播    │
+└───────────────┬───────────────────┘
+                │ Binder（PebbleKit2）或本机广播（Legacy）
+┌───────────────▼───────────────────┐
+│ Pebble 屏幕镜像（本项目 APK）      │
+│  · 画面来源（自动按优先级回退）：   │
+│    Shizuku 视频 → 系统录屏 →       │
+│    Shizuku 截图 → 盲操            │
+│  · 缩放 / 抖动 / 8×8 tile 差分     │
+│  · 背压、关键帧、PebbleKit2 并发   │
+│  · 触摸→手机坐标映射               │
+│  · 无障碍 / Shizuku / Root 注入    │
+└───────────────────────────────────┘
 ```
 
-**为什么用 PebbleKit Classic 广播，而不是 PebbleKit2？**
+**传输层：PebbleKit2 优先，Legacy 兜底**
 
-官方手机应用（`coredevices/mobileapp`）里的 `PebbleKitClassic` 同时实现了
-“手表 → 伴侣应用”和“伴侣应用 → 手表”两个方向；而当前 `PebbleKit2` 的
-`BasePebbleSenderReceiver`（伴侣应用 → 手表）在官方应用中还没有对应的具体服务。
-因此本项目让 watchapp **不携带 PKJS、也不声明 `companionApp`**，官方应用就会走
-`PebbleKitClassic` 路径，双向通信都可以工作。详见
-[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。
+新版 PBW（v1.3.0 起）在 `appinfo.json` 的 `companionApp.android.apps` 中列出
+`com.pebblemirror.companion`。官方应用看到这个声明后，会为该 watchapp 打开
+**PebbleKit2** 会话；本项目实现了对应的 Binder 协议（监听服务 + 发送客户端），
+每个请求由官方应用在独立协程处理，因此可以同时有 3 条 AppMessage 在途，避免旧
+广播协议“一条消息等一个 BLE ACK（约 0.5 s）”的串行瓶颈。
+
+如果安装的是旧 PBW（未声明 companionApp），官方应用仍走 `PebbleKitClassic`
+广播，本项目自动切回 Legacy 广播桥；功能不变，只是帧率回到 1–2 fps。两套传输都
+使用同一份 `WatchProtocol` 字典和 tile 协议。
+
+> 早期版本（v1.2.x）曾刻意不声明 `companionApp`，因为当时官方应用的
+> PebbleKit2 发送端支持不完整；新官方应用（本机验证 2.1.1.2）已经完整支持
+> PebbleKit2 的 AppMessage 双向收发。
 
 ---
 
@@ -93,9 +109,12 @@ pebble-screen-mirror/
 │   └── wscript
 ├── android-app/              # Android Studio / Gradle 工程（纯 Java）
 │   └── app/src/main/java/com/pebblemirror/companion/
-│       ├── capture/          # 系统录屏 / Shizuku 截图 / 盲操兜底
+│       ├── capture/          # Shizuku 视频 / 系统录屏 / Shizuku 截图 / 盲操
 │       ├── inject/           # 无障碍 / Shizuku / Root 注入
-│       └── pebble/           # PebbleKit Classic 广播桥
+│       ├── pebble/           # PebbleKit2 Binder + Legacy 广播桥
+│       ├── shizuku/          # app_process helper（VirtualDisplay + H.264）
+│       └── protocol/         # AppMessage 字典 / tile 协议
+│   └── app/src/main/java/io/rebble/pebblekit2/common/  # PebbleKit2 AIDL
 ├── docs/
 │   ├── images/               # README 截图
 │   ├── ARCHITECTURE.md
@@ -130,29 +149,34 @@ pebble-screen-mirror/
 
 - Pebble SDK **4.33.1**、`pebble` tool **5.0.40**。
 - Windows 上建议在 **WSL Ubuntu** 中安装 Pebble SDK（官方 SDK 安装器在 Windows
-  原生环境下会在创建 venv 时使用 `bin/python` 而失败）。
+  原生环境下会在创建 venv 时使用 `bin/python` 而失败）。作者也在 Windows 上验证过
+  原生构建（pebble-tool 5.0.40 + xPack arm-none-eabi-gcc 14.2.1 + 少量本地补丁），
+  仅作为无 WSL 时的备选；CI 使用 Ubuntu。
 - 目标平台：`emery`（Pebble Time 2）。代码使用动态尺寸，理论上可扩展到 flint，
   但当前只构建/验证了 emery。
+- **PBW 必须与 APK 同版本（v1.3.0+）** 才能启用 PebbleKit2 高帧率传输。
 
 ### 手机端
 
 - Android **8.0+**（minSdk 26），建议 Android 13+。
-- 官方 Pebble 手机应用 **`coredevices.coreapp`**，并保持手表已配对。
-- 官方应用中的 **Legacy PebbleKit** 默认开启；如果关闭，请在 Pebble 应用设置里
-  打开 “Legacy PebbleKit”。
+- 官方 Pebble 手机应用 **`coredevices.coreapp`**（2.1+ 支持 PebbleKit2），并保持
+  手表已配对。使用旧 PBW 时需要官方应用的 Legacy PebbleKit 开启。
 - 构建：JDK 17、Android SDK Platform 36、Gradle 8.11.1。
 
 ### 权限
 
-- 录屏：MediaProjection（每次开始镜像时系统弹窗确认）。使用“盲操模式”或
-  “Shizuku 截图”时不需要 MediaProjection 授权。
+- 录屏：MediaProjection（每次开始镜像时系统弹窗确认）。使用“Shizuku 视频”、
+  “Shizuku 截图”或“盲操模式”时不需要 MediaProjection 授权。
 - 通知：Android 13+ 前台服务通知。
 - 操作注入（三选一）：
   - 无障碍服务：系统设置 → 无障碍 → Pebble 屏幕镜像。
   - Shizuku：安装并启动 Shizuku，授予本应用权限。
   - Root：Magisk / KernelSU 等提供 `su`。
-- Shizuku 截图：同上，需要 Shizuku 运行并授权本应用；截图通过 shell
-  `screencap -p` 完成，不需要 MediaProjection。
+- Shizuku 视频 / 截图：需要 Shizuku 运行并授权本应用。视频模式通过
+  `app_process` helper 使用隐藏 DisplayManager API + 硬件 H.264，不弹录屏授权；
+  截图模式走 shell `screencap -p`。两者都不需要 MediaProjection。
+- PebbleKit2：首次由官方 Pebble App 向本应用发消息时，官方 App 可能弹出权限请求，
+  需要允许 “Pebble Screen Mirror” 作为 companion app（只弹一次）。
 - 悬浮窗 / 修改系统设置：可选，用于手机端触摸轨迹和保持常亮。
 - **LSPosed 不需要**；本项目没有使用 Xposed hook。若以后要做更底层的注入，可以再接入。
 
@@ -321,16 +345,23 @@ pebble install --adb <设备序列号> ScreenMirror-vX.Y.Z.pbw
 ## 6. 传输与性能
 
 - 画面：1-bit、200×228，LSB-first 位序；8×8 tile，每 tile 8 字节。
-- 手机端只发送变化的 tile；变化超过 60% 或切换视口/模式时发送关键帧。
-- 关键帧 725 个 tile ≈ 7.25KB；8K 手机直接一条 AppMessage 发完，小 inbox 才分块。
-- `PebbleKitClassic` 的每条消息都要等手表 ACK；典型 1–3 帧/秒。
-- 首次连接/切换视口会有 1–2 秒的整帧传输。
+- 手机端只发送变化的 tile；静态页面通常每帧仅 0–5 个 tile。变化超过 60% 或
+  切换视口/模式时才发送关键帧（725 tile ≈ 7.25KB）。
+- 传输层（v1.3.0）：新 PBW + 官方 App 2.1+ 时走 PebbleKit2，官方 App 为每个请求
+  开协程，手机端最多 3 帧在途；实测滚动时 **5–9 fps**、单条 ACK 约 35–40 ms。
+  旧 PBW 走 Legacy 广播，一条消息等一个 ACK，约 1–2 fps。
+- 1-bit 阈值带 **±6 灰度滞回**，用于抑制 H.264 有损压缩在文字边缘产生的
+  “假变化”；否则静态画面也会每帧刷新大量 tile。
+- 帧率上限可在设置中选 1/2/3/5/8/10/15 fps；超过链路能力时按最新帧丢弃（latest-wins），
+  不会排队堆积。
+- 首次连接/切换视口会有一次整帧传输。
 - 手表端有 5.8KB staging + 5.8KB display 两块 1-bit 位图，内存占用约 12KB；
   emery 可用 128KB，余量充足。
 - 触摸轨迹不逐点实时发送：手表在本地记录折线，松手时用一条 `PATH`
   消息发送（最多 256 点、约 1KB），避免每个 MOVE 都占一条 AppMessage。
   回放形状与手表轨迹一致，但注入时机是松手后，不是实时指针。
-- 手机端用 480px 宽的虚拟显示采集，再缩放到手表尺寸，降低 CPU/GPU 负担。
+- 采集：Shizuku 视频在 helper 里用 480px 宽虚拟显示 + 硬件编码，App 端硬件解码后
+  只按目标 fps 转 ARGB；系统录屏/截图同样先缩放到 480px 宽，降低 CPU/GPU 负担。
 
 ---
 
@@ -340,17 +371,21 @@ pebble install --adb <设备序列号> ScreenMirror-vX.Y.Z.pbw
 
 - 手机端是否点了“开始镜像”？
 - 官方 Pebble 应用是否在后台且手表已连接？
-- 官方应用设置中 **Legacy PebbleKit** 是否开启？
-- 官方应用如果开启了实验性插件，可能需要在应用页允许 Screen Mirror 的
-  `LegacyPebbleKit` 权限。
+- **APK 和 PBW 是否都是 v1.3.0+？** 新版 PBW 声明 companionApp 后会改走
+  PebbleKit2；若只升级了 PBW 而 APK 还是旧版，官方 App 不会再把经典广播转给旧 APK。
+- 若使用旧 PBW，官方应用设置中的 **Legacy PebbleKit** 需要开启，并允许
+  Screen Mirror 的 `LegacyPebbleKit` 权限。
+- 首次在新 PBW 上启动时，官方 Pebble App 可能弹出 companion 权限请求，请允许。
+- 如果 APK 进程被强杀/升级过，官方 App 与监听服务之间的旧 Binder 可能失效；
+  重启一次官方 Pebble App 即可重新绑定。
 - 看 Android 日志：
   ```powershell
-  adb logcat -s PebbleMirrorLegacy PebbleMirrorController PebbleMirrorCapture
+  adb logcat -s PebbleMirrorLegacy PebbleMirrorKit2 PebbleMirrorKit2Listener PebbleMirrorController
   ```
 - 看手表日志：
   ```bash
-  pebble logs --emulator emery
-  # 真机：pebble logs --phone <ip>
+  pebble logs --adb <设备序列号>
+  # 或：pebble logs --emulator emery
   ```
 
 ### 轨迹回放速度不对
@@ -392,14 +427,17 @@ Android 14+ 代码已请求整个屏幕；如果某些 OEM 弹窗仍默认“单
 
 - 某些厂商 ROM 会修改系统录屏（MediaProjection）：授权后创建虚拟显示失败、
   一直黑屏、或一开镜像就报“画面获取失败”。
-- 打开手机应用，把 **画面来源** 改成 **Shizuku 截图**，再重新开始镜像。需要：
+- 首选方案是 **Shizuku 视频**（设置 → 画面来源 → Shizuku 视频，或直接用“自动”）：
   1. 安装并启动 Shizuku（或 Shevery 等兼容实现）；
   2. 在应用里点“授权 Shizuku”，在弹窗中允许；
-  3. 选“Shizuku 截图”后点“开始镜像”（不需要录屏授权弹窗）。
-- Shizuku 截图走 shell `screencap -p`，不受 OEM 对 MediaProjection 的修改影响；
+  3. 点“开始镜像”（不需要录屏授权弹窗）。
+- Shizuku 视频通过隐藏 DisplayManager API 直接镜像物理屏幕，不经过 OEM 的
+  MediaProjection 实现；通常还能得到比系统录屏更高的帧率。若 helper 启动失败，
+  设置里开启“自动”时会继续回退到 Shizuku 截图。
+- Shizuku 截图走 shell `screencap -p`，作为视频/系统录屏都不可用时的兼容路径；
   首次会尝试长驻截图流，失败会自动改为逐帧截图。若需要排查，看：
   ```powershell
-  adb logcat -s PebbleMirrorShizuku PebbleMirrorService
+  adb logcat -s PebbleMirrorShizuku PebbleMirrorVideoCapture PebbleMirrorVideoDecode PebbleMirrorService
   ```
 
 ### Shizuku 截图也失败 / 盲操兜底
@@ -468,10 +506,13 @@ Android 的隐私策略会在锁屏/灭屏时停止 MediaProjection（一加/Col
 
 ### 画面很卡 / 更新很慢
 
-- 把刷新率上限调到 1 或 2 fps。
-- 用“直接阈值”而不是 Atkinson，编码更快、文字更清晰。
+- 确认 APK 和 PBW 都是 v1.3.0+，且官方 App 是 2.1+；旧 PBW 会回退到 Legacy
+  广播，只有约 1–2 fps。
+- 在“刷新率上限”里选 8/10/15 fps；静态画面只在内容变化时发送，调高上限不会
+  增加空闲流量。
+- 用“直接阈值”而不是 Atkinson，文字更清晰、差分更稳定。
 - 避免播放视频；这是蓝牙 AppMessage 的物理限制。
-- 视口模式下每次平移都会触发关键帧；连续快速按上/下键会排队，稍等即可。
+- 新协议下平移只发送变化的 tile，不再每次触发整帧关键帧。
 
 ### 构建 watchapp 报 `FileNotFoundError: .../venv/bin/python`
 
@@ -506,10 +547,24 @@ AGP、AndroidX、Material、Shizuku 等依赖。
   配置/滚动条、按键平移；
 - Android 工程使用 Gradle 8.11.1 / AGP 8.9.1 / JDK 17 构建成功，
   产物 `android-app/app/build/outputs/apk/debug/app-debug.apk`；
-- Android 单元测试 20 项全部通过（帧编码/位序、视口映射、触摸分类、
-  Legacy JSON 编解码），`:app:lintDebug` 通过。
+- Android 单元测试 23 项全部通过（帧编码/位序、滞回去噪、tile 分块与
+  `KEY_TILE_START` 语义、视口映射、触摸分类、Legacy JSON 编解码），
+  `:app:lintDebug` 通过。
 - v1.2.0：中英文界面、Shizuku 截图画面来源、盲操兜底已在开发机上编译、
   单元测试与 lint 全部通过（详见 [`docs/CHANGELOG.md`](docs/CHANGELOG.md)）。
+
+v1.3.0 真机联调（OnePlus PKX110 / Android 16 / Pebble Time 2）：
+
+- Shizuku 视频：`app_process` helper 使用隐藏 `DisplayManager.createVirtualDisplay`
+  镜像 480×1042 物理屏幕，硬件 H.264 编码、App 内 MediaCodec 解码；
+- PebbleKit2：新 PBW 声明 companionApp 后，官方 App 2.1.1.2 成功建立会话并
+  把监听事件/手表消息转发到本应用；
+- 修复 `KEY_TILE_START` 把“首个变化 tile 的全局索引”当成 chunk 偏移的 bug
+  （手表端会误判丢包并每秒请求关键帧）；
+- 实测滚动时手表 **5.6–9.0 fps**、单条 ACK 约 35–40 ms、关键帧 0；
+  静态页面约 1 fps 且每帧仅 0–5 个 tile（真实变化）；
+- 用 `pebble screenshot --adb` 抓取手表画面，确认镜像/设置页/滚动后的画面正确；
+- `pebble install --adb` 安装新 PBW 后，APK 自动从 Legacy 切到 PebbleKit2。
 
 v1.2.0 真机联调（OnePlus PKX110 / Android 16，详见 CHANGELOG 的“真机验证记录”）：
 
@@ -563,6 +618,10 @@ v1.2.0 真机联调（OnePlus PKX110 / Android 16，详见 CHANGELOG 的“真�
 
 ![真机镜像](docs/images/watch-real-settings.png)
 
+v1.3.0 真机画面（Shizuku 视频采集 + PebbleKit2 并发传输，`pebble screenshot --adb` 抓取）：
+
+![v1.3.0 真机镜像](docs/images/watch-real-v1.3.0.png)
+
 路径回放验证（合成 32 点圆，手机录屏里可见系统记录的轨迹）：
 
 ![路径回放](docs/images/watch-path-test.png)
@@ -574,7 +633,7 @@ v1.2.0 真机联调（OnePlus PKX110 / Android 16，详见 CHANGELOG 的“真�
 仓库包含两个 GitHub Actions：
 
 - `.github/workflows/build.yml`：push 到 `main` / PR / 手动触发时，
-  构建 watchapp PBW 和 Android debug APK，运行 20 项单测与 lint，上传 artifacts；
+  构建 watchapp PBW 和 Android debug APK，运行 23 项单测与 lint，上传 artifacts；
 - `.github/workflows/release.yml`：推送 `v*` tag 时，重新按 tag 版本构建，
   自动创建 GitHub Release，并附上 APK、PBW 和 `SHA256SUMS.txt`。
 

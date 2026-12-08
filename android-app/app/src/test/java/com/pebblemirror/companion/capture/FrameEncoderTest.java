@@ -77,6 +77,46 @@ public class FrameEncoderTest {
     }
 
     @Test
+    public void thresholdHysteresisIgnoresSmallLuminanceNoise() {
+        int width = 200;
+        int height = 444;
+        int[] pixels = solid(width, height, 0xFFC8C8C8); // 200: white
+        FrameEncoder encoder = new FrameEncoder();
+        encoder.encode(pixels, width, height, 200, 228,
+                WatchProtocol.MODE_VIEWPORT, 0, 216, true,
+                FrameEncoder.Dither.THRESHOLD);
+
+        // Lossy capture noise around the old value must not flip the pixel.
+        pixels[0] = 0xFFC2C2C2; // 194
+        pixels[1] = 0xFFCDCDCD; // 205
+        FrameEncoder.TileFrame noisy = encoder.encode(pixels, width, height,
+                200, 228, WatchProtocol.MODE_VIEWPORT, 0, 216, false,
+                FrameEncoder.Dither.THRESHOLD);
+        assertFalse(noisy.keyframe);
+        assertTrue(noisy.tiles.isEmpty());
+    }
+
+    @Test
+    public void thresholdHysteresisStillTracksRealChange() {
+        int width = 200;
+        int height = 444;
+        int[] pixels = solid(width, height, 0xFFC8C8C8); // 200: white
+        FrameEncoder encoder = new FrameEncoder();
+        encoder.encode(pixels, width, height, 200, 228,
+                WatchProtocol.MODE_VIEWPORT, 0, 216, true,
+                FrameEncoder.Dither.THRESHOLD);
+
+        pixels[0] = 0xFF646464; // 100: below the 122 low threshold
+        FrameEncoder.TileFrame changed = encoder.encode(pixels, width, height,
+                200, 228, WatchProtocol.MODE_VIEWPORT, 0, 216, false,
+                FrameEncoder.Dither.THRESHOLD);
+        assertFalse(changed.keyframe);
+        assertEquals(1, changed.tiles.size());
+        assertEquals(0, changed.tiles.get(0).index);
+        assertEquals((byte) 0xFE, changed.tiles.get(0).data[0]);
+    }
+
+    @Test
     public void fitModeLetterboxes() {
         int[] pixels = solid(100, 100, 0xFFFFFFFF);
         FrameEncoder encoder = new FrameEncoder();

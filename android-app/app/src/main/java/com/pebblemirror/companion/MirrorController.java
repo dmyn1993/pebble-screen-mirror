@@ -13,12 +13,13 @@ import com.pebblemirror.companion.capture.ViewportMapper;
 import com.pebblemirror.companion.inject.GestureInjector;
 import com.pebblemirror.companion.inject.InjectorFactory;
 import com.pebblemirror.companion.inject.TouchGesture;
-import com.pebblemirror.companion.pebble.LegacyPebbleLink;
+import com.pebblemirror.companion.pebble.WatchLink;
 import com.pebblemirror.companion.protocol.WatchProtocol;
 import com.pebblemirror.companion.protocol.WatchValue;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -46,7 +47,7 @@ public final class MirrorController {
     private final TouchGesture touchGesture = new TouchGesture();
 
     private MirrorSettings settings;
-    private LegacyPebbleLink link;
+    private WatchLink link;
     private CaptureSource capture;
     private int captureKind = -1;
 
@@ -71,7 +72,7 @@ public final class MirrorController {
     private boolean watchConfigured;
     private int watchSession = -1;
     private boolean forceKeyframe = true;
-    private boolean sendingFrame;
+    private int sendsInFlight;
     private long watchLastSeenMs;
     // Watch-facing status strings stay ASCII: the Pebble firmware fonts used by
     // the watchapp do not contain CJK glyphs, and the phone app is localized.
@@ -79,6 +80,14 @@ public final class MirrorController {
     private String watchStatus = "Start on phone";
     private Runnable captureErrorListener;
     private boolean firstFrameLogged;
+
+    // Frame-rate / latency instrumentation (logged every heartbeat).
+    private long statsWindowStartMs;
+    private int statsFramesSent;
+    private long statsAckTotalMs;
+    private int statsAckCount;
+    private int statsTilesSent;
+    private int statsKeyframes;
 
     private final Runnable heartbeatRunnable = new Runnable() {
         @Override
@@ -90,13 +99,57 @@ public final class MirrorController {
                 touchGesture.reset();
                 notifyChanged();
             }
-            LegacyPebbleLink current = link;
+            WatchLink current = link;
             if (watchOpen && current != null && !current.isBusy()) {
                 sendStatus();
             }
+            logFrameStats(now);
             main.postDelayed(this, 5000);
         }
     };
+
+    private void logFrameStats(long now) {
+        if (!mirroring || !watchOpen) {
+            statsWindowStartMs = 0;
+            statsFramesSent = 0;
+            statsAckTotalMs = 0;
+            statsAckCount = 0;
+            statsTilesSent = 0;
+            statsKeyframes = 0;
+            return;
+        }
+        if (statsWindowStartMs == 0) {
+            statsWindowStartMs = now;
+            statsFramesSent = 0;
+            statsAckTotalMs = 0;
+            statsAckCount = 0;
+            statsTilesSent = 0;
+            statsKeyframes = 0;
+            return;
+        }
+        long elapsed = now - statsWindowStartMs;
+        if (elapsed < 4000) {
+            return;
+        }
+        float fps = statsFramesSent * 1000f / elapsed;
+        float avgAck = statsAckCount == 0 ? -1f
+                : (float) statsAckTotalMs / statsAckCount;
+        float avgTiles = statsFramesSent == 0 ? 0f
+                : (float) statsTilesSent / statsFramesSent;
+        Log.i(TAG, "watch stats: fps=" + String.format(Locale.US, "%.2f", fps)
+                + " frames=" + statsFramesSent + " avgTiles="
+                + String.format(Locale.US, "%.1f", avgTiles)
+                + " keyframes=" + statsKeyframes
+                + " avgAckMs="
+                + (avgAck < 0 ? "n/a" : String.format(Locale.US, "%.0f", avgAck))
+                + " captureKind=" + captureKind);
+        statsWindowStartMs = now;
+        statsFramesSent = 0;
+        statsAckTotalMs = 0;
+        statsAckCount = 0;
+        statsTilesSent = 0;
+        statsKeyframes = 0;
+    }
 
     private MirrorController(Context context) {
         this.appContext = context.getApplicationContext();
@@ -163,11 +216,11 @@ public final class MirrorController {
         });
     }
 
-    public void attachLink(LegacyPebbleLink newLink) {
+    public void attachLink(WatchLink newLink) {
         runOnMain(() -> {
             link = newLink;
             newLink.setIdleListener(this::trySendLatest);
-            sendingFrame = false;
+            sendsInFlight = 0;
             watchConfigured = false;
             watchSession = -1;
             forceKeyframe = true;
@@ -176,14 +229,14 @@ public final class MirrorController {
         });
     }
 
-    public void detachLink(LegacyPebbleLink oldLink) {
+    public void detachLink(WatchLink oldLink) {
         runOnMain(() -> {
             if (link == oldLink) {
                 link = null;
                 watchOpen = false;
                 watchConfigured = false;
                 watchSession = -1;
-                sendingFrame = false;
+                sendsInFlight = 0;
                 touchGesture.reset();
                 notifyChanged();
             }
@@ -685,8 +738,20 @@ public final class MirrorController {
         return ViewportMapper.mapToPhone(watchX, watchY, geometry, viewportOffset);
     }
 
+    private int maxFramesInFlight(WatchLink currentLink) {
+        // PebbleKit2 handles concurrent requests, so keep several frames in
+        // flight to hide the ~0.5 s BLE AppMessage round trip. The legacy
+        // broadcast path is serialized inside the Pebble app.
+        return currentLink.supportsPipelining() ? 3 : 1;
+    }
+
     private void trySendLatest() {
-        if (!watchOpen || link == null || !mirroring || link.isBusy() || sendingFrame) {
+        WatchLink currentLink = link;
+        if (!watchOpen || currentLink == null || !mirroring
+                || sendsInFlight >= maxFramesInFlight(currentLink)) {
+            return;
+        }
+        if (!currentLink.supportsPipelining() && currentLink.isBusy()) {
             return;
         }
 
@@ -748,10 +813,15 @@ public final class MirrorController {
             return;
         }
 
-        sendingFrame = true;
+        sendsInFlight++;
+        final long sendStartedMs = SystemClock.uptimeMillis();
+        statsTilesSent += frame.tiles.size();
+        if (frame.keyframe) {
+            statsKeyframes++;
+        }
         try {
-            link.sendFrame(frame, maxInbox, success -> main.post(() -> {
-                sendingFrame = false;
+            currentLink.sendFrame(frame, maxInbox, success -> main.post(() -> {
+                sendsInFlight = Math.max(0, sendsInFlight - 1);
                 if (!success) {
                     encoder.reset();
                     forceKeyframe = true;
@@ -759,6 +829,10 @@ public final class MirrorController {
                     statusText = appContext.getString(R.string.status_text_send_failed);
                     notifyChanged();
                 } else {
+                    statsFramesSent++;
+                    statsAckCount++;
+                    statsAckTotalMs += Math.max(0,
+                            SystemClock.uptimeMillis() - sendStartedMs);
                     String runningText = appContext.getString(blind
                             ? R.string.status_text_blind_running
                             : R.string.status_text_running);
@@ -773,7 +847,7 @@ public final class MirrorController {
                 trySendLatest();
             }));
         } catch (Throwable t) {
-            sendingFrame = false;
+            sendsInFlight = Math.max(0, sendsInFlight - 1);
             encoder.reset();
             forceKeyframe = true;
             frameDirty = true;
@@ -790,7 +864,7 @@ public final class MirrorController {
     }
 
     private void sendConfig() {
-        LegacyPebbleLink current = link;
+        WatchLink current = link;
         if (current == null) {
             return;
         }
@@ -799,7 +873,7 @@ public final class MirrorController {
     }
 
     private void sendStatus() {
-        LegacyPebbleLink current = link;
+        WatchLink current = link;
         if (current != null && watchOpen) {
             current.send(WatchProtocol.status(mirroring, watchStatus));
         }

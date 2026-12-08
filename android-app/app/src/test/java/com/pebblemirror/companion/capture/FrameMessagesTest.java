@@ -64,4 +64,24 @@ public class FrameMessagesTest {
         int flags = WatchProtocol.intValue(messages.get(0), WatchProtocol.KEY_FLAGS, -1);
         assertEquals(WatchProtocol.FRAME_FINAL, flags);
     }
+
+    @Test
+    public void deltaFrameChunkStartIsZeroEvenWhenFirstTileIsNotZero() {
+        // A delta frame whose first changed tile is somewhere in the middle must
+        // still report chunk offset 0: the watchapp treats a non-zero offset as
+        // a lost first chunk and would request a fresh keyframe every frame.
+        List<FrameEncoder.TileRecord> records = new ArrayList<>();
+        records.add(new FrameEncoder.TileRecord(37, new byte[8]));
+        records.add(new FrameEncoder.TileRecord(38, new byte[8]));
+        FrameEncoder.TileFrame delta = new FrameEncoder.TileFrame(
+                9, 200, 228, 206, 0, false, records);
+
+        List<Map<Integer, WatchValue>> messages =
+                WatchProtocol.frameMessages(delta, 8200);
+        assertEquals(1, messages.size());
+        assertEquals(0, WatchProtocol.intValue(
+                messages.get(0), WatchProtocol.KEY_TILE_START, -1));
+        assertEquals(2, WatchProtocol.intValue(
+                messages.get(0), WatchProtocol.KEY_TILE_COUNT, -1));
+    }
 }

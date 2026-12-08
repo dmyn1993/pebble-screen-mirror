@@ -136,7 +136,7 @@ public final class BlindCapture implements CaptureSource {
 
     @Override
     public void setTargetFps(int fps) {
-        int clamped = Math.max(1, Math.min(5, fps));
+        int clamped = Math.max(1, Math.min(15, fps));
         this.fps = clamped;
         minRenderIntervalMs = Math.max(80L, 500L / clamped);
     }

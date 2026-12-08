@@ -132,7 +132,7 @@ public final class ScreenCapture implements CaptureSource {
 
     @Override
     public void setTargetFps(int fps) {
-        targetFps = Math.max(1, Math.min(5, fps));
+        targetFps = Math.max(1, Math.min(15, fps));
         minFrameIntervalMs = 1000L / targetFps;
     }
 

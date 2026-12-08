@@ -20,8 +20,10 @@ import com.pebblemirror.companion.capture.BlindCapture;
 import com.pebblemirror.companion.capture.CaptureSource;
 import com.pebblemirror.companion.capture.ScreenCapture;
 import com.pebblemirror.companion.capture.ShizukuScreenCapture;
+import com.pebblemirror.companion.capture.ShizukuVideoCapture;
 import com.pebblemirror.companion.inject.ShizukuCompat;
 import com.pebblemirror.companion.pebble.LegacyPebbleLink;
+import com.pebblemirror.companion.pebble.PebbleKit2Link;
 
 /**
  * Foreground service that owns the mirror session: the capture source (system
@@ -44,6 +46,7 @@ public final class MirrorService extends Service {
 
     private CaptureSource capture;
     private LegacyPebbleLink link;
+    private PebbleKit2Link pebbleKit2Link;
     private MirrorController controller;
     private MediaProjection projection;
     private int requestedCapture = MirrorSettings.CAPTURE_AUTO;
@@ -90,6 +93,15 @@ public final class MirrorService extends Service {
         link = new LegacyPebbleLink(this, MirrorController.WATCHAPP_UUID,
                 controller::onWatchMessage);
         controller.attachLink(link);
+        // Newer PBWs declare this app as their PebbleKit2 companion. The
+        // official app then opens a PebbleKit2 session on the watchapp launch;
+        // when that happens we switch from the legacy broadcast transport to
+        // the pipelined PebbleKit2 transport.
+        pebbleKit2Link = new PebbleKit2Link(this, MirrorController.WATCHAPP_UUID,
+                controller::onWatchMessage);
+        pebbleKit2Link.setSessionChangedListener(
+                () -> controller.attachLink(pebbleKit2Link));
+        pebbleKit2Link.setSessionEndedListener(controller::onWatchAppClosed);
         running = true;
         MirrorTileService.requestRefresh(this);
     }
@@ -116,10 +128,18 @@ public final class MirrorService extends Service {
         if (requestedCapture == MirrorSettings.CAPTURE_BLIND) {
             firstKind = CaptureSource.KIND_BLIND;
         } else if (requestedCapture == MirrorSettings.CAPTURE_SHIZUKU) {
-            firstKind = CaptureSource.KIND_SHIZUKU;
+            // Shizuku now means the high frame rate H.264 video pipeline; if it
+            // fails the service falls back to the screenshot path and then to
+            // blind control.
+            firstKind = CaptureSource.KIND_SHIZUKU_VIDEO;
+        } else if (requestedCapture == MirrorSettings.CAPTURE_AUTO
+                && ShizukuCompat.isAvailable()) {
+            // AUTO prefers the highest frame rate source when Shizuku is
+            // available; the fallback chain then goes video -> screenshot ->
+            // blind instead of showing the MediaProjection consent dialog.
+            firstKind = CaptureSource.KIND_SHIZUKU_VIDEO;
         } else {
-            // AUTO and PROJECTION both start with the system capture. AUTO may
-            // fall back to Shizuku (and then blind) when it fails.
+            // PROJECTION (and AUTO without Shizuku) use the system capture.
             firstKind = CaptureSource.KIND_MEDIA_PROJECTION;
         }
         Log.i(TAG, "mirror start requested=" + requestedCapture + " firstKind=" + firstKind);
@@ -131,9 +151,15 @@ public final class MirrorService extends Service {
         // Best effort: open the watchapp so the user does not have to find it
         // in the launcher after granting screen capture.
         LegacyPebbleLink.launchWatchapp(this, MirrorController.WATCHAPP_UUID);
+        PebbleKit2Link kit2 = pebbleKit2Link;
+        if (kit2 != null) {
+            kit2.startWatchapp();
+        }
 
         if (firstKind == CaptureSource.KIND_MEDIA_PROJECTION) {
             startProjectionCapture(intent);
+        } else if (firstKind == CaptureSource.KIND_SHIZUKU_VIDEO) {
+            startShizukuVideoCapture(null);
         } else if (firstKind == CaptureSource.KIND_SHIZUKU) {
             startShizukuCapture(null);
         } else {
@@ -187,6 +213,21 @@ public final class MirrorService extends Service {
                 controller.getWatchWidth(), controller.getWatchHeight(),
                 settings.getMode(), settings.getFps());
         startSource(source, CaptureSource.KIND_MEDIA_PROJECTION, null);
+    }
+
+    private void startShizukuVideoCapture(@Nullable String note) {
+        if (!ShizukuCompat.isAvailable()) {
+            handleSourceFailure(CaptureSource.KIND_SHIZUKU_VIDEO,
+                    getString(R.string.capture_error_shizuku_not_authorized));
+            return;
+        }
+        stopCurrentCapture();
+        MirrorSettings settings = controller.getSettings();
+        ShizukuVideoCapture source = new ShizukuVideoCapture(this,
+                callback(CaptureSource.KIND_SHIZUKU_VIDEO),
+                controller.getWatchWidth(), controller.getWatchHeight(),
+                settings.getMode(), settings.getFps());
+        startSource(source, CaptureSource.KIND_SHIZUKU_VIDEO, note);
     }
 
     private void startShizukuCapture(@Nullable String note) {
@@ -279,11 +320,19 @@ public final class MirrorService extends Service {
                 stopSelf();
                 return;
             }
-            String note = getString(nextKind == CaptureSource.KIND_BLIND
-                    ? R.string.fallback_to_blind : R.string.fallback_to_shizuku);
+            String note;
+            if (nextKind == CaptureSource.KIND_BLIND) {
+                note = getString(R.string.fallback_to_blind);
+            } else if (nextKind == CaptureSource.KIND_SHIZUKU) {
+                note = getString(R.string.fallback_video_to_screenshot);
+            } else {
+                note = getString(R.string.fallback_to_shizuku_video);
+            }
             Log.i(TAG, "capture fallback " + kind + " -> " + nextKind);
             fallbackInProgress = false;
-            if (nextKind == CaptureSource.KIND_SHIZUKU) {
+            if (nextKind == CaptureSource.KIND_SHIZUKU_VIDEO) {
+                startShizukuVideoCapture(note);
+            } else if (nextKind == CaptureSource.KIND_SHIZUKU) {
                 startShizukuCapture(note);
             } else {
                 startBlindCapture(note);
@@ -296,6 +345,18 @@ public final class MirrorService extends Service {
         if (failedKind == CaptureSource.KIND_MEDIA_PROJECTION) {
             if (requestedCapture == MirrorSettings.CAPTURE_AUTO
                     && ShizukuCompat.isAvailable()) {
+                return CaptureSource.KIND_SHIZUKU_VIDEO;
+            }
+            if (blindFallback) {
+                return CaptureSource.KIND_BLIND;
+            }
+            return -1;
+        }
+        if (failedKind == CaptureSource.KIND_SHIZUKU_VIDEO) {
+            // The high frame rate video pipeline may fail on ROMs that block
+            // virtual displays or hardware encoders; the screenshot path is a
+            // reliable second choice before dropping to blind control.
+            if (ShizukuCompat.isAvailable()) {
                 return CaptureSource.KIND_SHIZUKU;
             }
             if (blindFallback) {
@@ -378,6 +439,11 @@ public final class MirrorService extends Service {
         // when LegacyPebbleLink.close() clears its queue below.
         LegacyPebbleLink.sendStatusNow(this, MirrorController.WATCHAPP_UUID,
                 false, "Start on phone");
+        PebbleKit2Link kit2 = pebbleKit2Link;
+        if (kit2 != null && kit2.isSessionActive()) {
+            kit2.send(com.pebblemirror.companion.protocol.WatchProtocol.status(
+                    false, "Start on phone"));
+        }
         if (capture != null) {
             capture.stop();
             capture = null;
@@ -392,10 +458,15 @@ public final class MirrorService extends Service {
         if (controller != null) {
             controller.detachCapture();
             controller.detachLink(link);
+            controller.detachLink(kit2);
         }
         if (link != null) {
             link.close();
             link = null;
+        }
+        if (pebbleKit2Link != null) {
+            pebbleKit2Link.close();
+            pebbleKit2Link = null;
         }
         stopForeground(STOP_FOREGROUND_REMOVE);
         super.onDestroy();

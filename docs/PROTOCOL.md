@@ -78,6 +78,11 @@ watchapp 与 Android 伴侣应用通过 **AppMessage** 通信，中间由官方 
 
 ## 3. 帧与 tile
 
+> **v1.3.0 修正**：`KEY_TILE_START`（key 4）是**帧内 chunk 偏移**：第一块为 0，
+> 后续块为前面所有块的 tile 数之和。它**不是** tile 的全局索引；每个 tile 记录里
+> 已经带 16 位 tile 索引。手表端在收到新帧时用 `start != 0` 判断“首块丢失”，
+> 旧实现填全局索引会触发每秒一次的关键帧请求。
+
 - 画布：`WIDTH × HEIGHT`，1-bit；0=黑，1=白。
 - 8×8 tile：每 tile 8 字节，每字节是一行 8 个像素。
 - **位序是 LSB-first**：字节 bit0 是最左边像素，bit7 是最右边。这一点由 PebbleOS
@@ -178,4 +183,29 @@ stride 写入，而不是假设 `WIDTH/8`。
 
 ## 8. 版本兼容
 
+- **PBW 1.3.0+**：声明 `companionApp`，官方 App 走 PebbleKit2；APK 1.3.0+ 同时
+  支持 PebbleKit2 与 Legacy。
+- **PBW < 1.3.0**：官方 App 走 Legacy 广播；APK 1.3.0+ 自动回退，功能可用但帧率
+  约 1–2 fps。
+- **APK < 1.3.0 + PBW 1.3.0**：官方 App 不再向旧 APK 转发 Legacy 广播，必须同时
+  升级 APK。
+- 协议 v1（本文档）：tile 格式、key 编号、HELLO/CONFIG/FRAME 结构在 v1.3.0
+  保持不变；仅修正 `KEY_TILE_START` 语义（见 §3）。
+
+
 `VERSION=1`。如果以后修改 key/位序，必须同时更新 C 端和 Java 端，并提升版本。
+
+## 9. 传输层（v1.3.0）
+
+同一套 AppMessage 字典有两种手机→手表传输：
+
+1. **PebbleKit2（首选）**：PBW 的 `appinfo.json` 声明
+   `companionApp.android.apps = [{package: com.pebblemirror.companion}]` 后，
+   官方应用为 watchapp 建立 PebbleKit2 会话。Android 端通过 Binder 协议
+   （`UniversalRequestResponse` AIDL、Bundle 字典）发送；官方应用并发处理，
+   手机端最多 3 帧在途。
+2. **Legacy PebbleKit 广播**：`com.getpebble.action.app.SEND` /
+   `RECEIVE_ACK`，一条消息等一个 ACK；旧 PBW 或官方应用未识别 companionApp
+   时自动使用。
+
+两者发送的 AppMessage 内容完全相同，watchapp 不需要区分。

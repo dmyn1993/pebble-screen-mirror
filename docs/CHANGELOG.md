@@ -1,5 +1,76 @@
 # 变更记录 / Changelog
 
+## v1.3.0（本地构建，versionCode 6）
+
+本次的目标是“帧率优先”：把画面采集和手表传输两条链路都换成低延迟方案，
+同时保持旧 PBW / 旧官方应用的兼容回退。
+
+1. **最高帧率采集：Shizuku 视频（新增）**
+   - Android 端通过 Shizuku 启动 `app_process` helper；
+   - helper 用隐藏 API `DisplayManager.createVirtualDisplay(...displayIdToMirror...)`
+     镜像物理屏幕（Android 14+；旧 ROM 回退 `SurfaceControl`），输出到硬件
+     MediaCodec H.264 编码器，裸 Annex-B 经管道回传；
+   - App 内用硬件 MediaCodec 解码到 `ImageReader`（显式
+     `COLOR_FormatYUV420Flexible`，规避 Android 16 / 一加上的
+     `ImageReader$SurfaceImage.nativeCreatePlanes` 原生崩溃）；
+   - `H264AccessUnitParser` 增量解析 Annex-B、按 `first_mb_in_slice==0` 组帧；
+   - 解码分辨率变化（旋转）时自动重建解码器；镜像尺寸按 32 对齐，避免
+     `ImageReader` 平面越界。
+   - 采集顺序/回退：Shizuku 视频 → Shizuku 截图 → 盲操；“自动”在 Shizuku
+     可用时优先视频，否则系统录屏。
+
+2. **高帧率传输：PebbleKit2（新 PBW 必须）**
+   - watchapp `package.json` 增加
+     `pebble.companionApp.android.apps = [com.pebblemirror.companion]`，PBW 版本
+     1.3.0；官方 Pebble App（`coredevices.coreapp` 2.1+）据此启用 PebbleKit2；
+   - Android 端实现 PebbleKit2 Binder 两端（监听服务 + 发送客户端），
+     纯 Java，无新增 Maven 依赖；
+   - 最多 3 帧在途；单条 AppMessage ACK 从约 0.5 s 降到约 35–40 ms；
+   - 旧 PBW 自动回退 Legacy 广播（约 1–2 fps），功能不受影响。
+
+3. **关键协议修复**
+   - `KEY_TILE_START` 改为帧内 chunk 偏移（首个 chunk 为 0）。旧实现填 tile
+     全局索引，导致手表端每秒误判丢包并请求关键帧，是此前“关键帧轰炸”的根因；
+   - 阈值抖动增加 ±6 灰度滞回，抑制 H.264 有损压缩在文字边缘产生的假变化；
+   - 传输层抽象为 `WatchLink`，支持并发/串行两种实现。
+
+4. **帧率与设置**
+   - 刷新率上限新增 8 / 10 / 15 fps；默认仍为 2 fps；
+   - 手机端按最新帧丢弃（latest-wins），不排队；
+   - 设置文案/中英文资源同步更新。
+
+### 构建产物
+
+- APK：`android-app/app/build/outputs/apk/debug/app-debug.apk`
+  （本工作区副本：`dist/PebbleMirror-v1.3.0-debug.apk`）
+- PBW：`watchapp/build/watchapp.pbw`（本工作区副本：
+  `dist/ScreenMirror-v1.3.0.pbw`）
+- 版本：`versionName 1.3.0`、`versionCode 6`；PBW `versionLabel 1.3.0`
+- APK：7,258,615 字节，SHA-256 `6041AA3A8181427E00D483B7E551E92BCEE3E133F116AD8BB5D2D0FE0A740AE3`
+  （本地构建；CI 重新构建后哈希可能不同）
+- PBW：13,358 字节，SHA-256 `D15A6EF5CBA245A496F86A0C5267C0571E9473D26E099F50956F3A1565571778`
+  （本地 Windows 构建；CI Linux 构建因内嵌时间戳哈希会不同）
+- 单元测试 23 项通过；lint 通过（0 error）。
+
+### 真机验证记录（OnePlus PKX110 / Android 16 / Pebble Time 2）
+
+- Shizuku 视频：helper 镜像 480×1042，编码/解码启动约 0.4 s，首帧正常；
+- PebbleKit2：`pebble install --adb` 安装新 PBW 后官方 App 2.1.1.2 建立会话，
+  手表消息经监听服务送达；首次可能需要在官方 App 允许 companion 权限；
+- 修复 `KEY_TILE_START` 前：手表每秒请求关键帧，滚动约 3.8 fps；
+  修复后：**滚动 5.6–9.0 fps、关键帧 0、ACK 35–40 ms**，静态页面每帧仅 0–5 个
+  tile；
+- `pebble screenshot --adb` 抓取手表画面，确认设置页/滚动内容显示正确；
+- 旧 PBW 回退（Legacy 广播）仍可工作（约 1–2 fps）。
+
+### 已知限制
+
+- 蓝牙 AppMessage 带宽仍是最终上限，视频播放不适合；
+- 手表物理触摸手感、长时间稳定性、不同 ROM 的 Shizuku 视频兼容性仍需更多设备验证。
+
+---
+
+
 ## v1.2.0（本地构建，versionCode 5）
 
 本次修改对应三个需求：

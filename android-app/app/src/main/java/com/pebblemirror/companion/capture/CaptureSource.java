@@ -12,6 +12,8 @@ public interface CaptureSource {
     int KIND_MEDIA_PROJECTION = 1;
     int KIND_SHIZUKU = 2;
     int KIND_BLIND = 3;
+    /** Shizuku H.264 video stream (VirtualDisplay + MediaCodec), highest fps. */
+    int KIND_SHIZUKU_VIDEO = 4;
 
     interface Callback {
         void onScaledFrame(int[] pixels, int scaledWidth, int scaledHeight,

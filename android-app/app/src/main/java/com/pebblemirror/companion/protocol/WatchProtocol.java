@@ -123,7 +123,10 @@ public final class WatchProtocol {
             Map<Integer, WatchValue> map = new HashMap<>();
             map.put(KEY_KIND, WatchValue.uint(1, KIND_FRAME));
             map.put(KEY_FRAME, WatchValue.uint(2, frame.frameId));
-            map.put(KEY_TILE_START, WatchValue.uint(2, frame.tiles.get(start).index));
+            // Chunk offset inside the frame (0 for the first chunk). The
+            // watchapp compares this with 0 to detect a lost first chunk; the
+            // absolute tile index is already part of every tile record.
+            map.put(KEY_TILE_START, WatchValue.uint(2, start));
             map.put(KEY_TILE_COUNT, WatchValue.uint(2, count));
             map.put(KEY_FLAGS, WatchValue.uint(1, flags));
             map.put(KEY_DATA, WatchValue.bytes(data));

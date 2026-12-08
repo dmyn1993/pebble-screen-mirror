@@ -32,13 +32,14 @@
 
     <string name="settings_title">显示与操作</string>
     <string name="capture_label">画面来源</string>
-    <string name="capture_auto">自动（先系统录屏，失败后 Shizuku）</string>
+    <string name="capture_auto">自动（可用 Shizuku 时优先视频）</string>
     <string name="capture_projection">系统录屏（MediaProjection）</string>
-    <string name="capture_shizuku">Shizuku 截图（shell screencap）</string>
+    <string name="capture_shizuku">Shizuku 视频（最高帧率）</string>
     <string name="capture_blind">盲操模式（不传输画面）</string>
     <string name="capture_desc_auto">自动</string>
     <string name="capture_desc_projection">系统录屏</string>
-    <string name="capture_desc_shizuku">Shizuku 截图</string>
+    <string name="capture_desc_shizuku">Shizuku 视频</string>
+    <string name="capture_desc_shizuku_screenshot">Shizuku 截图（兼容回退）</string>
     <string name="capture_desc_blind">盲操（无画面）</string>
     <string name="capture_desc_auto_active">%1$s（自动）</string>
     <string name="blind_fallback_label">画面获取失败时自动切换盲操兜底</string>
@@ -54,7 +55,9 @@
     <string name="fps_2">2 帧/秒</string>
     <string name="fps_3">3 帧/秒</string>
     <string name="fps_5">5 帧/秒</string>
-    <string name="injector_label">操作注入方式</string>
+    <string name="fps_8">8 帧/秒</string>
+    <string name="fps_10">10 帧/秒</string>
+    <string name="fps_15">15 帧/秒</string>    <string name="injector_label">操作注入方式</string>
     <string name="injector_auto">自动（无障碍优先）</string>
     <string name="injector_accessibility">无障碍服务</string>
     <string name="injector_shizuku">Shizuku（shell）</string>
@@ -70,6 +73,7 @@
 
     <string name="notification_channel_name">屏幕镜像</string>
     <string name="notification_title">Pebble 屏幕镜像正在运行</string>
+    <string name="notification_title_shizuku_video">Pebble 屏幕镜像（Shizuku 视频）</string>
     <string name="notification_title_shizuku">Pebble 屏幕镜像（Shizuku 截图）</string>
     <string name="notification_title_blind">Pebble 屏幕镜像（盲操模式）</string>
     <string name="notification_text">点按返回应用，或在这里停止镜像。</string>
@@ -87,11 +91,12 @@
     <string name="need_mirroring">请先开始镜像。</string>
     <string name="watchapp_not_installed">未检测到手表端连接。请确认已安装并打开 Screen Mirror。</string>
 
-    <string name="capture_started_shizuku">Shizuku 截图已启动。请在手表上打开 Screen Mirror。</string>
+    <string name="capture_started_shizuku">Shizuku 视频已启动。请在手表上打开 Screen Mirror。</string>
     <string name="capture_started_blind">已进入盲操模式：不传输画面，手表当触控板使用。</string>
-    <string name="shizuku_capture_requires">Shizuku 截图需要 Shizuku 正在运行并授权本应用（Shizuku 权限）。</string>
+    <string name="shizuku_capture_requires">Shizuku 视频需要 Shizuku 正在运行并授权本应用（Shizuku 权限）。</string>
     <string name="shizuku_capture_unavailable_fallback">Shizuku 截图不可用，已切换为盲操模式。</string>
-   <string name="fallback_to_shizuku">系统录屏失败，尝试 Shizuku 截图。</string>
+   <string name="fallback_to_shizuku_video">系统录屏失败，尝试 Shizuku 视频。</string>
+    <string name="fallback_video_to_screenshot">Shizuku 视频失败，回退到 Shizuku 截图。</string>
     <string name="fallback_to_blind">画面获取失败，已切换为盲操模式。</string>
 
     <string name="capture_error_projection_stopped">录屏已停止。</string>
@@ -103,6 +108,12 @@
     <string name="capture_error_shizuku_timeout">Shizuku 截图没有返回画面。</string>
     <string name="capture_error_shizuku_bad_frame">Shizuku 截图返回了无效画面。</string>
     <string name="capture_error_blind_start">盲操模式启动失败。</string>
+    <string name="video_capture_no_frame">视频采集没有返回画面（请确认 Shizuku 权限/系统限制）。</string>
+    <string name="video_capture_stalled">视频采集卡住超过 %1$d 秒。</string>
+    <string name="video_capture_process_died">视频采集进程已退出。</string>
+    <string name="video_capture_start_failed">视频采集启动失败：%1$s</string>
+    <string name="video_decode_sps_failed">无法解析 H.264 SPS。</string>
+    <string name="video_decode_start_failed">视频解码器启动失败：%1$s</string>
 
     <string name="status_text_running">镜像运行中</string>
     <string name="status_text_blind_running">盲操模式</string>

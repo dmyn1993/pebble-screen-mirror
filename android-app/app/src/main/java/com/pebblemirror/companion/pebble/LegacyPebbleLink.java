@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import java.util.Base64;
 import android.util.Log;
 
@@ -37,7 +38,7 @@ import java.util.UUID;
  *
  * msg_data is the original PebbleKit JSON array format.
  */
-public final class LegacyPebbleLink implements AutoCloseable {
+public final class LegacyPebbleLink implements WatchLink {
     private static final String TAG = "PebbleMirrorLegacy";
 
     public static final String PEBBLE_APP_PACKAGE = "coredevices.coreapp";
@@ -56,10 +57,6 @@ public final class LegacyPebbleLink implements AutoCloseable {
 
     public interface Listener {
         void onMessage(Map<Integer, WatchValue> message);
-    }
-
-    public interface FrameCallback {
-        void onResult(boolean success);
     }
 
     /** Ask the official Pebble app to open the watchapp (idempotent). */
@@ -151,7 +148,7 @@ public final class LegacyPebbleLink implements AutoCloseable {
     }
 
     public void sendFrame(FrameEncoder.TileFrame frame, int maxInboxBytes,
-                          FrameCallback callback) {
+                          WatchLink.FrameCallback callback) {
         List<Map<Integer, WatchValue>> messages =
                 WatchProtocol.frameMessages(frame, maxInboxBytes);
         if (messages.isEmpty()) {
@@ -259,7 +256,9 @@ public final class LegacyPebbleLink implements AutoCloseable {
             return;
         }
 
-        Pending pendingMessage = new Pending(callback);
+        Pending pendingMessage = new Pending(callback, SystemClock.uptimeMillis(),
+                WatchProtocol.intValue(message, WatchProtocol.KEY_KIND, -1),
+                json.length());
         pending.put(transactionId, pendingMessage);
 
         Intent intent = new Intent(ACTION_SEND)
@@ -299,7 +298,12 @@ public final class LegacyPebbleLink implements AutoCloseable {
             int transactionId = intent.getIntExtra(EXTRA_TRANSACTION_ID, -1);
             Pending pendingMessage = pending.remove(transactionId);
             if (pendingMessage != null) {
-                pendingMessage.callback.done(ACTION_RECEIVE_ACK.equals(action));
+                boolean success = ACTION_RECEIVE_ACK.equals(action);
+                Log.v(TAG, "appmessage ack: kind=" + pendingMessage.kind
+                        + " bytes=" + pendingMessage.bytes
+                        + " rttMs=" + (SystemClock.uptimeMillis() - pendingMessage.startMs)
+                        + " ok=" + success);
+                pendingMessage.callback.done(success);
             }
         }
     }
@@ -410,9 +414,15 @@ public final class LegacyPebbleLink implements AutoCloseable {
 
     private static final class Pending {
         final JobCallback callback;
+        final long startMs;
+        final int kind;
+        final int bytes;
 
-        Pending(JobCallback callback) {
+        Pending(JobCallback callback, long startMs, int kind, int bytes) {
             this.callback = callback;
+            this.startMs = startMs;
+            this.kind = kind;
+            this.bytes = bytes;
         }
     }
 
@@ -438,9 +448,10 @@ public final class LegacyPebbleLink implements AutoCloseable {
 
     private final class FrameJob implements Job {
         private final List<Map<Integer, WatchValue>> messages;
-        private final FrameCallback frameCallback;
+        private final WatchLink.FrameCallback frameCallback;
 
-        FrameJob(List<Map<Integer, WatchValue>> messages, FrameCallback frameCallback) {
+        FrameJob(List<Map<Integer, WatchValue>> messages,
+                 WatchLink.FrameCallback frameCallback) {
             this.messages = messages;
             this.frameCallback = frameCallback;
         }

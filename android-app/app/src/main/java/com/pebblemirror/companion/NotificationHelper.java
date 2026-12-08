@@ -38,12 +38,13 @@ public final class NotificationHelper {
      *                    running.
      */
     public static Notification buildServiceNotification(Context context, int captureKind) {
-        int captureMode = kindToCaptureMode(captureKind);
         int titleRes = R.string.notification_title;
         int textRes = R.string.notification_text;
-        if (captureMode == MirrorSettings.CAPTURE_SHIZUKU) {
+        if (captureKind == CaptureSource.KIND_SHIZUKU_VIDEO) {
+            titleRes = R.string.notification_title_shizuku_video;
+        } else if (captureKind == CaptureSource.KIND_SHIZUKU) {
             titleRes = R.string.notification_title_shizuku;
-        } else if (captureMode == MirrorSettings.CAPTURE_BLIND) {
+        } else if (captureKind == CaptureSource.KIND_BLIND) {
             titleRes = R.string.notification_title_blind;
             textRes = R.string.notification_text_blind;
         }
@@ -76,6 +77,7 @@ public final class NotificationHelper {
     /** Map a {@link CaptureSource} kind to the matching capture setting mode. */
     public static int kindToCaptureMode(int captureKind) {
         switch (captureKind) {
+            case CaptureSource.KIND_SHIZUKU_VIDEO:
             case CaptureSource.KIND_SHIZUKU:
                 return MirrorSettings.CAPTURE_SHIZUKU;
             case CaptureSource.KIND_BLIND:

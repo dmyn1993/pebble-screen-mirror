@@ -12,6 +12,10 @@
 
     <queries>
         <package android:name="moe.shizuku.manager" />
+        <package android:name="coredevices.coreapp" />
+        <intent>
+            <action android:name="io.rebble.pebblekit2.SEND_DATA_TO_WATCH" />
+        </intent>
     </queries>
 
     <application
@@ -41,6 +45,14 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Pebble screen mirror: Shizuku screenshot capture and blind phone control without screen capture" />
+        </service>
+
+        <service
+            android:name=".pebble.PebbleKit2ListenerService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="io.rebble.pebblekit2.RECEIVE_DATA_FROM_WATCH" />
+            </intent-filter>
         </service>
 
         <service

@@ -53,6 +53,7 @@ public final class FrameEncoder {
     }
 
     private byte[] previous;
+    private byte[] previousBits;
     private int lastWidth;
     private int lastHeight;
     private int lastMode;
@@ -61,6 +62,7 @@ public final class FrameEncoder {
 
     public void reset() {
         previous = null;
+        previousBits = null;
         lastWidth = 0;
         lastHeight = 0;
         lastMode = -1;
@@ -117,29 +119,39 @@ public final class FrameEncoder {
             }
         }
 
+        boolean geometryChanged = width != lastWidth || height != lastHeight
+                || mode != lastMode || offset != lastOffset;
+        boolean hysteresis = !geometryChanged && previousBits != null
+                && previousBits.length == width * height;
         if (dither == Dither.THRESHOLD) {
-            threshold(gray);
+            if (hysteresis) {
+                thresholdWithHysteresis(gray, previousBits);
+            } else {
+                threshold(gray);
+            }
         } else {
+            // Quantizing luminance suppresses small lossy-codec fluctuations
+            // before error diffusion, which would otherwise flip many pixels.
+            quantize(gray);
             atkinson(gray, width, height);
         }
 
         int stride = (width + TILE - 1) / TILE;
         byte[] canvas = new byte[stride * height];
+        byte[] currentBits = new byte[width * height];
         for (int y = 0; y < height; y++) {
             int row = y * width;
             int base = y * stride;
             for (int x = 0; x < width; x++) {
                 if (gray[row + x] >= 128) {
                     canvas[base + (x >> 3)] |= (byte) (1 << (x & 7));
+                    currentBits[row + x] = 1;
                 }
             }
         }
 
-        boolean geometryChanged = width != lastWidth || height != lastHeight
-                || mode != lastMode || offset != lastOffset;
         boolean keyframe = forceKeyframe || previous == null
                 || previous.length != canvas.length || geometryChanged;
-
         int tilesX = (width + TILE - 1) / TILE;
         int tilesY = (height + TILE - 1) / TILE;
         int totalTiles = tilesX * tilesY;
@@ -192,6 +204,7 @@ public final class FrameEncoder {
         }
 
         previous = canvas;
+        previousBits = currentBits;
         lastWidth = width;
         lastHeight = height;
         lastMode = mode;
@@ -216,6 +229,31 @@ public final class FrameEncoder {
     private static void threshold(int[] gray) {
         for (int i = 0; i < gray.length; i++) {
             gray[i] = gray[i] >= 128 ? 255 : 0;
+        }
+    }
+
+    /**
+     * Schmitt-trigger threshold: a pixel only changes state after crossing the
+     * threshold by a small margin. This hides the +-1..3 luminance noise that
+     * lossy H.264 capture introduces, which otherwise marks half of all tiles
+     * dirty on a completely static screen.
+     */
+    private static void thresholdWithHysteresis(int[] gray, byte[] previousBits) {
+        final int highEnter = 134;
+        final int lowEnter = 122;
+        for (int i = 0; i < gray.length; i++) {
+            int value = gray[i];
+            if (previousBits[i] != 0) {
+                gray[i] = value >= lowEnter ? 255 : 0;
+            } else {
+                gray[i] = value >= highEnter ? 255 : 0;
+            }
+        }
+    }
+
+    private static void quantize(int[] gray) {
+        for (int i = 0; i < gray.length; i++) {
+            gray[i] = (gray[i] + 4) & 0xf8;
         }
     }
 

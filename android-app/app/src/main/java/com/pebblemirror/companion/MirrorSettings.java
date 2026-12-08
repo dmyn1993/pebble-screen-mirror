@@ -44,7 +44,7 @@ public final class MirrorSettings {
         MirrorSettings settings = new MirrorSettings();
         settings.mode = prefs.getInt(KEY_MODE, WatchProtocol.MODE_VIEWPORT);
         settings.dither = prefs.getInt(KEY_DITHER, 1);
-        settings.fps = Math.max(1, Math.min(5, prefs.getInt(KEY_FPS, 2)));
+        settings.fps = Math.max(1, Math.min(15, prefs.getInt(KEY_FPS, 2)));
         settings.injector = prefs.getInt(KEY_INJECTOR, INJECTOR_AUTO);
         settings.capture = prefs.getInt(KEY_CAPTURE, CAPTURE_AUTO);
         settings.blindFallback = prefs.getBoolean(KEY_BLIND_FALLBACK, true);
@@ -98,7 +98,7 @@ public final class MirrorSettings {
     }
 
     public void setFps(int fps) {
-        this.fps = Math.max(1, Math.min(5, fps));
+        this.fps = Math.max(1, Math.min(15, fps));
     }
 
     public int getInjector() {

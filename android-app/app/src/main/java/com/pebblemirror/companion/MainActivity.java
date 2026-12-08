@@ -205,6 +205,15 @@ public final class MainActivity extends AppCompatActivity implements MirrorContr
     }
 
     private static int fpsIndex(int fps) {
+        if (fps >= 15) {
+            return 6;
+        }
+        if (fps >= 10) {
+            return 5;
+        }
+        if (fps >= 8) {
+            return 4;
+        }
         if (fps >= 5) {
             return 3;
         }
@@ -225,6 +234,12 @@ public final class MainActivity extends AppCompatActivity implements MirrorContr
                 return 3;
             case 3:
                 return 5;
+            case 4:
+                return 8;
+            case 5:
+                return 10;
+            case 6:
+                return 15;
             case 0:
             default:
                 return 1;
@@ -343,7 +358,14 @@ public final class MainActivity extends AppCompatActivity implements MirrorContr
             Toast.makeText(this, R.string.capture_started_shizuku, Toast.LENGTH_SHORT).show();
             return;
         }
-        // AUTO or PROJECTION both need the system capture consent first.
+        if (captureMode == MirrorSettings.CAPTURE_AUTO && ShizukuCompat.isAvailable()) {
+            // Highest frame rate path: the Shizuku H.264 video stream needs no
+            // MediaProjection consent dialog.
+            MirrorService.startCapture(this, MirrorSettings.CAPTURE_AUTO);
+            Toast.makeText(this, R.string.capture_started_shizuku, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        // PROJECTION, or AUTO without Shizuku, need the system capture consent.
         launchProjectionConsent();
     }
 
@@ -480,8 +502,10 @@ public final class MainActivity extends AppCompatActivity implements MirrorContr
             int kind = controller.getCaptureKind();
             if (kind == CaptureSource.KIND_MEDIA_PROJECTION) {
                 active = getString(R.string.capture_desc_projection);
-            } else if (kind == CaptureSource.KIND_SHIZUKU) {
+            } else if (kind == CaptureSource.KIND_SHIZUKU_VIDEO) {
                 active = getString(R.string.capture_desc_shizuku);
+            } else if (kind == CaptureSource.KIND_SHIZUKU) {
+                active = getString(R.string.capture_desc_shizuku_screenshot);
             } else if (kind == CaptureSource.KIND_BLIND) {
                 active = getString(R.string.capture_desc_blind);
             }

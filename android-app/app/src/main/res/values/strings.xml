@@ -32,13 +32,14 @@
 
     <string name="settings_title">Display &amp; control</string>
     <string name="capture_label">Screen source</string>
-    <string name="capture_auto">Automatic (system capture, then Shizuku)</string>
+    <string name="capture_auto">Automatic (Shizuku video when available)</string>
     <string name="capture_projection">System screen capture (MediaProjection)</string>
-    <string name="capture_shizuku">Shizuku screenshot capture (shell screencap)</string>
+    <string name="capture_shizuku">Shizuku video (highest frame rate)</string>
     <string name="capture_blind">Blind control (no screen transfer)</string>
     <string name="capture_desc_auto">Automatic</string>
     <string name="capture_desc_projection">System capture</string>
-    <string name="capture_desc_shizuku">Shizuku capture</string>
+    <string name="capture_desc_shizuku">Shizuku video</string>
+    <string name="capture_desc_shizuku_screenshot">Shizuku screenshot (fallback)</string>
     <string name="capture_desc_blind">Blind control (no picture)</string>
     <string name="capture_desc_auto_active">%1$s (automatic)</string>
     <string name="blind_fallback_label">Fall back to blind control when capture fails</string>
@@ -54,7 +55,9 @@
     <string name="fps_2">2 frames/sec</string>
     <string name="fps_3">3 frames/sec</string>
     <string name="fps_5">5 frames/sec</string>
-    <string name="injector_label">Input injection method</string>
+    <string name="fps_8">8 frames/sec</string>
+    <string name="fps_10">10 frames/sec</string>
+    <string name="fps_15">15 frames/sec</string>    <string name="injector_label">Input injection method</string>
     <string name="injector_auto">Automatic (accessibility first)</string>
     <string name="injector_accessibility">Accessibility service</string>
     <string name="injector_shizuku">Shizuku (shell)</string>
@@ -70,7 +73,8 @@
 
     <string name="notification_channel_name">Screen mirror</string>
     <string name="notification_title">Pebble Screen Mirror is running</string>
-    <string name="notification_title_shizuku">Pebble Screen Mirror (Shizuku capture)</string>
+    <string name="notification_title_shizuku_video">Pebble Screen Mirror (Shizuku video)</string>
+    <string name="notification_title_shizuku">Pebble Screen Mirror (Shizuku screenshot)</string>
     <string name="notification_title_blind">Pebble Screen Mirror (blind control)</string>
     <string name="notification_text">Tap to return to the app, or stop mirroring here.</string>
     <string name="notification_text_blind">No screen transfer. Use the watch touchscreen and buttons to control the phone.</string>
@@ -87,11 +91,12 @@
     <string name="need_mirroring">Start mirroring first.</string>
     <string name="watchapp_not_installed">No watch connection detected. Make sure Screen Mirror is installed and open.</string>
 
-    <string name="capture_started_shizuku">Shizuku capture started. Open Screen Mirror on the watch.</string>
+    <string name="capture_started_shizuku">Shizuku video capture started. Open Screen Mirror on the watch.</string>
     <string name="capture_started_blind">Blind control started. No screen transfer; the watch works as a touchpad.</string>
-    <string name="shizuku_capture_requires">Shizuku capture needs Shizuku running and this app authorized (Shizuku permission).</string>
+    <string name="shizuku_capture_requires">Shizuku video capture needs Shizuku running and this app authorized (Shizuku permission).</string>
     <string name="shizuku_capture_unavailable_fallback">Shizuku capture unavailable; switched to blind control.</string>
-   <string name="fallback_to_shizuku">System capture failed; trying Shizuku capture.</string>
+   <string name="fallback_to_shizuku_video">System capture failed; trying Shizuku video capture.</string>
+    <string name="fallback_video_to_screenshot">Shizuku video capture failed; falling back to Shizuku screenshot capture.</string>
     <string name="fallback_to_blind">Capture failed; switched to blind control.</string>
 
     <string name="capture_error_projection_stopped">Screen capture stopped.</string>
@@ -103,6 +108,12 @@
     <string name="capture_error_shizuku_timeout">Shizuku capture returned no frame.</string>
     <string name="capture_error_shizuku_bad_frame">Shizuku capture returned an invalid frame.</string>
     <string name="capture_error_blind_start">Blind control failed to start.</string>
+    <string name="video_capture_no_frame">Video capture produced no frame (check Shizuku permission / ROM restrictions).</string>
+    <string name="video_capture_stalled">Video capture stalled for more than %1$d seconds.</string>
+    <string name="video_capture_process_died">The video capture process exited.</string>
+    <string name="video_capture_start_failed">Unable to start video capture: %1$s</string>
+    <string name="video_decode_sps_failed">Unable to parse the H.264 SPS.</string>
+    <string name="video_decode_start_failed">Unable to start the video decoder: %1$s</string>
 
     <string name="status_text_running">Mirroring</string>
     <string name="status_text_blind_running">Blind control</string>

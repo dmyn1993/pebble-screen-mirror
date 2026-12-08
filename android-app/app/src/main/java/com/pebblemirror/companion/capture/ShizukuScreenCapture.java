@@ -209,7 +209,7 @@ public final class ShizukuScreenCapture implements CaptureSource {
 
     @Override
     public void setTargetFps(int fps) {
-        int clamped = Math.max(1, Math.min(5, fps));
+        int clamped = Math.max(1, Math.min(15, fps));
         boolean changed = clamped != this.fps;
         this.fps = clamped;
         this.minFrameIntervalMs = (int) (1000L / clamped);

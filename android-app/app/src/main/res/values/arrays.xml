@@ -13,6 +13,9 @@
         <item>@string/fps_2</item>
         <item>@string/fps_3</item>
         <item>@string/fps_5</item>
+        <item>@string/fps_8</item>
+        <item>@string/fps_10</item>
+        <item>@string/fps_15</item>
     </string-array>
     <string-array name="injector_labels">
         <item>@string/injector_auto</item>
