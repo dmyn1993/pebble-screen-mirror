@@ -33,11 +33,11 @@
 | `ShizukuScreenCapture` | Shizuku 截图：`screencap -p` 流（优先）或逐帧拉取（回退） |
 | `BlindCapture` | 盲操兜底：不采集画面，生成 200×228 触摸板图片，触摸映射到整块手机屏幕 |
 | `CaptureFrames` | 真实显示尺寸读取、整屏 Bitmap 缩放公共逻辑 |
-| `FrameEncoder` | 1-bit 抖动、LSB-first 打包、8×8 tile、帧差分；彩色模式 16×16 色块 |
+| `FrameEncoder` | 1-bit 抖动、LSB-first 打包、8×8 tile、帧差分；彩色模式每 tile 6 色/3-bit 索引 |
 | `ViewportMapper` | 视口/整屏几何、触摸坐标映射 |
 | `MirrorController` | 会话状态、帧发送、触摸手势、心跳、UI 通知、盲操全屏映射 |
 | `LegacyPebbleLink` / `PebbleKit2Link` | 两种 `WatchLink` 传输（广播 / Binder 并发） |
-| `WatchProtocol` | AppMessage key/kind、tile 分块、彩色块消息、CONFIG/STATUS |
+| `WatchProtocol` | AppMessage key/kind、tile 分块、彩色 tile 记录、CONFIG/STATUS |
 | `WatchValue` | 轻量 AppMessage 值模型 |
 | `AccessibilityInjector` / `ShizukuInjector` / `InjectorFactory` | 两种注入方式（AUTO 优先 Shizuku） |
 | `PathInjectorMain` | app_process helper：Shizuku 单进程、按真实时长注入路径 |
@@ -76,14 +76,14 @@ CaptureSource（自动优先级）
   → int[] ARGB
   → MirrorController.onScaledFrame
   → FrameEncoder.encode
-       ├─ 灰度 / 抖动 / LSB-first 打包
-       ├─ 彩色模式：16×16 色块统计前景/背景 GColor8
-       └─ 与上一帧比较，生成 changed tiles + colour blocks
-  → WatchProtocol.frameMessages + colorUpdates（8K 下整帧一条，小 inbox 才分块）
+       ├─ 黑白：灰度 / 抖动 / LSB-first 打包
+       ├─ 彩色：每个 8×8 tile 的 6 色 GColor8 调色板 + 每像素 3-bit 索引
+       └─ 与上一帧比较，生成 changed tiles
+  → WatchProtocol.frameMessages（黑白/彩色各自 record 大小，小 inbox 才分块）
   → WatchLink（PebbleKit2 并发 / Legacy 广播）
   → 官方 Pebble 应用
   → AppMessage
-  → 手表：黑白模式 staging/display 1-bit；彩色模式 mask + GBitmapFormat8Bit 重绘
+  → 手表：黑白模式 staging/display 1-bit；彩色模式直接写 GBitmapFormat8Bit 像素
 ```
 
 失败回退链（`MirrorService.chooseFallback`）：
@@ -168,8 +168,8 @@ v1.2.x 为了避免官方应用里 PebbleKit2 发送端支持不完整，watchap
   避免大数组拷贝。
 - `LegacyPebbleLink` 的队列和 `pending` 都在 main 线程访问；`FrameJob` 串行发完
   一条消息等 ACK 再发下一条。
-- 编码仍在 main 线程执行；彩色模式颜色统计和 1-bit 编码大约几毫秒到十几毫秒，
-  在 30 fps 采集目标下仍可接受（实际发送由 BLE 带宽决定）。
+- 编码仍在 main 线程执行；彩色模式每个 8×8 tile 做 6 色 k-means（64 像素），
+  实测编码开销在 30 fps 采集目标下可接受（实际发送由 BLE 带宽决定）。
 
 ## 5. 带宽/内存预算
 
@@ -177,10 +177,10 @@ v1.2.x 为了避免官方应用里 PebbleKit2 发送端支持不完整，watchap
 - tile 形式：`25 * 29 * 8 = 5800` 字节（最后一 tile 行有 4 行 padding）。
 - 关键帧消息：7250 字节 DATA + 字典开销，仍在 8K 内；小 inbox 时按上限分块。
 - 手表黑 bitmap：两块 1-bit（约 12.8KB）。
-- 彩色模式额外：200×228 8-bit GBitmap（约 45.6KB）+ 1-bit mask（约 5.8KB）；
-  emery app heap 约 120KB，实测可分配。
-- 彩色块消息：每块 4 字节（块索引 + 前景/背景 GColor8），最多 195 块 ≈ 780 字节；
-  只在颜色变化时发送。
+- 彩色模式额外：200×228 8-bit GBitmap（约 45.6KB）；emery app heap 约 120KB，
+  实测可分配。
+- 彩色 tile 记录：uint16 索引 + 6 字节调色板 + 24 字节 3-bit 索引 = 32 字节；
+  整帧 725 tile ≈ 23.2KB（3 条 AppMessage），只有变化 tile 才发送。
 - 手机缩放图：200×444×4 ≈ 355KB；采集 bitmap：480×1067×4 ≈ 2MB，单帧生命周期。
 - 帧差分后，静态页面通常 0 tile；滚动/翻页时才发送大量 tile。
 
@@ -191,6 +191,7 @@ v1.2.x 为了避免官方应用里 PebbleKit2 发送端支持不完整，watchap
 - 采集端最多保留“最新一帧”（latest-wins），发送慢时直接丢旧帧；
 - Shizuku 视频输入侧维护 AU 解析缓冲；解码器输入队列超过 60 个非关键帧时丢弃；
 - 不再提供手动帧率上限：采集端按 30 fps 目标、发送端按最新帧丢弃；实际帧率由 BLE 带宽与官方应用决定。
+- 彩色帧串行发送（最多 1 帧在途），避免 8K inbox 被多条大帧挤爆；黑白仍最多 3 帧。
 
 ## 6. 权限、画面来源与注入
 
@@ -260,5 +261,6 @@ InjectorFactory.create(settings.injector)
 - 实时拖动：见 6。
 - 更高帧率：把编码移出 main 线程；在 AppMessage 之外考虑 DataLogging（仅手表→
   手机，不适合画面）。
-- 颜色：v1.4.0 已实现 16×16 色块 + 1-bit mask（仅 Shizuku 视频 + PBW 协议 v2）。
-  若要逐像素彩色，需要 8-bit/4-bit tile 协议和更大的带宽预算，帧率会明显下降。
+- 颜色：v1.4.0 已实现每 8×8 tile 6 色 + 每像素 3-bit 索引（仅 Shizuku 视频 +
+  PBW 协议 v2）。若继续提高清晰度，可增大每 tile 调色板或改用全局调色板，但需要
+  更大带宽预算，帧率会下降。

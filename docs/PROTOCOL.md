@@ -183,13 +183,13 @@ stride 写入，而不是假设 `WIDTH/8`。
 
 ## 8. 版本兼容
 
-- **PBW 1.4.0+**：HELLO 中 `PROTO_VERSION=2`，支持彩色块消息（`KIND_COLOR`）；
-  官方 App 走 PebbleKit2。
+- **PBW 1.4.0+**：HELLO 中 `PROTO_VERSION=2` 且 `KEY_FLAGS` 带彩色能力位，
+  支持彩色 tile 记录；官方 App 走 PebbleKit2。
 - **PBW 1.3.0**：`PROTO_VERSION=1`，只有 1-bit 画面；APK 1.4.0+ 自动使用黑白模式。
 - **PBW < 1.3.0**：官方 App 走 Legacy 广播；APK 1.4.0+ 自动回退，功能可用但帧率低。
 - **APK < 1.3.0 + PBW 1.4.0**：官方 App 不再向旧 APK 转发 Legacy 广播，必须同时升级 APK。
-- 协议 v1 的 tile/key 编号在 v2 中保持不变；v2 只新增 `KIND_COLOR` 和
-  `CONFIG_FLAG_COLOR`，旧 PBW 会忽略这些消息/标志。
+- 协议 v1 的 tile/key 编号在 v2 中保持不变；v2 只新增彩色 tile 记录格式、
+  `HELLO_FLAG_COLOR` 能力位和 `CONFIG_FLAG_COLOR`，旧 PBW 会忽略这些位。
 
 ## 9. 传输层（v1.3.0+）
 
@@ -206,24 +206,25 @@ stride 写入，而不是假设 `WIDTH/8`。
 
 两者发送的 AppMessage 内容完全相同，watchapp 不需要区分。
 
-## 10. 彩色块协议（协议 v2，仅 Shizuku 视频）
+## 10. 彩色 tile 协议（协议 v2，仅 Shizuku 视频）
 
-- 手表 HELLO 的 `KEY_VERSION=2` 表示支持彩色块。
+- 手表在启动时分配 200×228 `GBitmapFormat8Bit`；分配成功后 HELLO 的
+  `KEY_FLAGS` bit1（`HELLO_FLAG_COLOR`）置位。手机只在
+  `PROTO_VERSION >= 2`、该能力位为真且画面来源是 Shizuku 视频时启用彩色。
 - 手机 CONFIG 的 `KEY_FLAGS` bit1 = 彩色模式；bit0 仍是 mirroring。
-- 新增 `KIND_COLOR=18` 消息，`KEY_DATA` 为若干 4 字节条目：
+- 彩色帧的 tile 记录不再使用 1-bit mask，而是每个 8×8 tile 一条 **32 字节**记录：
 
   ```
-  uint16 blockIndex (LE)
-  uint8  fg  (GColor8)
-  uint8  bg  (GColor8)
+  uint16 tileIndex (LE)
+  uint8  palette[6]          // 6 个 GColor8
+  uint8  indices[24]         // 64 个 3-bit 调色板索引，LSB first
   ```
 
-- 色块固定 16×16 像素；`blockIndex = (y/16)*blocksX + (x/16)`，
-  `blocksX = ceil(width/16)`、`blocksY = ceil(height/16)`。
-- 色块消息在对应帧的 tile 消息**之前**发送；手表保存色块表，并用
-  `GColor8(bit?fg:bg)` 把 1-bit mask 渲染为 200×228 8-bit 彩色位图。
-- 帧消息格式不变（`TILE_RECORD_BYTES=10`），因此彩色模式不增加 tile 带宽；
-  只有颜色变化时才额外发色块消息（最多约 780 字节/次）。
-- GColor8 打包：`0b11_RR_GG_BB`（两位 alpha + 每通道两位），由手机端按
-  `GColorFromRGB` 的 `>>6` 规则量化。
-
+- 索引打包：像素 `p` 的 3 bit 从 `indices[p*3/8]` 的第 `(p*3)%8` 位开始；
+  不足 3 bit 时取下一个字节的低位。
+- 手表收到记录后直接写 `GBitmapFormat8Bit` 的对应 8×8 像素块；不需要额外
+  mask，也不需要先复制 staging。关键帧（`FRAME_KEYFRAME`）包含全部 725 tile，
+  约 23.2KB，按 8K inbox 分 3 条 AppMessage；增量帧只发变化的 tile。
+- 彩色帧在手机端串行发送（最多 1 帧在途），避免多条大消息同时占满手表 8K
+  inbox；黑白模式仍可 3 帧流水线。
+- 旧 PBW（协议 v1）不发送该能力位，手机自动使用 1-bit tile 格式。

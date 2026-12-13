@@ -1,7 +1,6 @@
 package com.pebblemirror.companion.capture;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import com.pebblemirror.companion.protocol.WatchProtocol;
@@ -20,7 +19,7 @@ public class FrameMessagesTest {
         for (int i = 0; i < tiles; i++) {
             records.add(new FrameEncoder.TileRecord(i, new byte[8]));
         }
-        return new FrameEncoder.TileFrame(7, 200, 228, 206, 0, keyframe, records);
+        return new FrameEncoder.TileFrame(7, 200, 228, 206, 0, keyframe, false, records);
     }
 
     @Test
@@ -67,31 +66,29 @@ public class FrameMessagesTest {
     }
 
     @Test
-    public void colorUpdateMessageContainsOnlyChangedBlocks() {
-        FrameEncoder.TileFrame frame = frame(0, true);
-        frame.colorMode = true;
-        frame.colorBlocksX = 13;
-        frame.colorBlocksY = 15;
-        frame.changedColorBlocks = new int[]{0, 7};
-        frame.colorFg = new byte[]{(byte) 0xff, 0, 0, 0, 0, 0, 0, 0x0c};
-        frame.colorBg = new byte[]{(byte) 0xc0, 0, 0, 0, 0, 0, 0, 0x30};
+    public void colorFrameUsesTwentyByteTileRecordsAndChunks() {
+        List<FrameEncoder.TileRecord> records = new ArrayList<>();
+        for (int i = 0; i < 725; i++) {
+            byte[] data = new byte[FrameEncoder.COLOR_TILE_DATA_BYTES];
+            data[0] = (byte) 0xff;                 // palette[0] = white
+            data[1] = (byte) 0xc0;                 // palette[1] = black
+            data[4] = (byte) (i & 0xff);           // a visible index byte
+            records.add(new FrameEncoder.TileRecord(i, data));
+        }
+        FrameEncoder.TileFrame colorFrame = new FrameEncoder.TileFrame(
+                11, 200, 228, 206, 0, true, true, records);
 
-        Map<Integer, WatchValue> colors = WatchProtocol.colorUpdates(frame);
-        assertEquals(WatchProtocol.KIND_COLOR,
-                WatchProtocol.intValue(colors, WatchProtocol.KEY_KIND, -1));
-        byte[] data = colors.get(WatchProtocol.KEY_DATA).bytes;
-        assertEquals(8, data.length);
-        assertEquals(0, data[0] & 0xff);
-        assertEquals(0, data[1] & 0xff);
-        assertEquals(0xff, data[2] & 0xff);
-        assertEquals(0xc0, data[3] & 0xff);
-        assertEquals(7, data[4] & 0xff);
-        assertEquals(0, data[5] & 0xff);
-        assertEquals(0x0c, data[6] & 0xff);
-        assertEquals(0x30, data[7] & 0xff);
-
-        frame.changedColorBlocks = new int[0];
-        assertNull(WatchProtocol.colorUpdates(frame));
+        List<Map<Integer, WatchValue>> messages =
+                WatchProtocol.frameMessages(colorFrame, 8200);
+        assertTrue(messages.size() > 1);
+        int totalTiles = 0;
+        for (Map<Integer, WatchValue> message : messages) {
+            int count = WatchProtocol.intValue(message, WatchProtocol.KEY_TILE_COUNT, -1);
+            byte[] data = message.get(WatchProtocol.KEY_DATA).bytes;
+            assertEquals(count * FrameEncoder.COLOR_TILE_RECORD_BYTES, data.length);
+            totalTiles += count;
+        }
+        assertEquals(725, totalTiles);
     }
 
     @Test
@@ -103,7 +100,7 @@ public class FrameMessagesTest {
         records.add(new FrameEncoder.TileRecord(37, new byte[8]));
         records.add(new FrameEncoder.TileRecord(38, new byte[8]));
         FrameEncoder.TileFrame delta = new FrameEncoder.TileFrame(
-                9, 200, 228, 206, 0, false, records);
+                9, 200, 228, 206, 0, false, false, records);
 
         List<Map<Integer, WatchValue>> messages =
                 WatchProtocol.frameMessages(delta, 8200);

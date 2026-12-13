@@ -51,6 +51,7 @@ public final class MirrorController {
     private CaptureSource capture;
     private int captureKind = -1;
     private int watchProtocolVersion = 1;
+    private boolean watchColorCapable;
 
     private int[] latestPixels;
     private int latestScaledWidth;
@@ -371,7 +372,9 @@ public final class MirrorController {
                     int session = WatchProtocol.intValue(message, WatchProtocol.KEY_SEQ, 0);
                     int version = WatchProtocol.intValue(
                             message, WatchProtocol.KEY_VERSION, 1);
-                    onWatchHello(width, height, inbox, session, version);
+                    int flags = WatchProtocol.intValue(
+                            message, WatchProtocol.KEY_FLAGS, 0);
+                    onWatchHello(width, height, inbox, session, version, flags);
                     break;
                 }
                 case WatchProtocol.KIND_TOUCH: {
@@ -424,7 +427,7 @@ public final class MirrorController {
     }
 
     private void onWatchHello(int width, int height, int inbox, int session,
-                              int protocolVersion) {
+                              int protocolVersion, int helloFlags) {
         int newWidth = Math.max(1, Math.min(512, width));
         int newHeight = Math.max(1, Math.min(512, height));
         int newInbox = Math.max(124, Math.min(65535, inbox));
@@ -432,14 +435,18 @@ public final class MirrorController {
         boolean sessionChanged = session != watchSession;
         watchSession = session;
         int newProtocolVersion = Math.max(1, protocolVersion);
+        boolean newColorCapable = (helloFlags & WatchProtocol.HELLO_FLAG_COLOR) != 0;
+        boolean capabilityChanged = newColorCapable != watchColorCapable;
         boolean versionChanged = newProtocolVersion != watchProtocolVersion;
         boolean changed = newWidth != watchWidth || newHeight != watchHeight
-                || newInbox != maxInbox || sessionChanged || versionChanged;
+                || newInbox != maxInbox || sessionChanged || versionChanged
+                || capabilityChanged;
 
         watchWidth = newWidth;
         watchHeight = newHeight;
         maxInbox = newInbox;
         watchProtocolVersion = newProtocolVersion;
+        watchColorCapable = newColorCapable;
         watchOpen = true;
         watchLastSeenMs = SystemClock.uptimeMillis();
         if (sessionChanged) {
@@ -737,7 +744,13 @@ public final class MirrorController {
         // PebbleKit2 handles concurrent requests, so keep several frames in
         // flight to hide the ~0.5 s BLE AppMessage round trip. The legacy
         // broadcast path is serialized inside the Pebble app.
-        return currentLink.supportsPipelining() ? 3 : 1;
+        if (!currentLink.supportsPipelining()) {
+            return 1;
+        }
+        // Colour frames are larger (up to 3 AppMessages for a keyframe) and
+        // the watch's 8K inbox cannot buffer several of them at once. Send one
+        // at a time so the watch processes every chunk instead of NACKing.
+        return colorEnabled() ? 1 : 3;
     }
 
     private void trySendLatest() {
@@ -860,7 +873,7 @@ public final class MirrorController {
 
     /** Colour is only produced by the Shizuku video source and a v2 PBW. */
     private boolean colorEnabled() {
-        return watchProtocolVersion >= 2
+        return watchProtocolVersion >= 2 && watchColorCapable
                 && captureKind == CaptureSource.KIND_SHIZUKU_VIDEO;
     }
 

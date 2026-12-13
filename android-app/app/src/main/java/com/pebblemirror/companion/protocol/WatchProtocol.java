@@ -34,8 +34,6 @@ public final class WatchProtocol {
     public static final int KIND_CONFIG = 1;
     public static final int KIND_FRAME = 2;
     public static final int KIND_STATUS = 3;
-    /** Protocol v2: colour block palette update (foreground/background GColor8). */
-    public static final int KIND_COLOR = 18;
 
     public static final int KIND_HELLO = 10;
     public static final int KIND_TOUCH = 11;
@@ -49,6 +47,8 @@ public final class WatchProtocol {
 
     public static final int CONFIG_FLAG_MIRRORING = 1;
     public static final int CONFIG_FLAG_COLOR = 1 << 1;
+    /** HELLO flag: the watchapp has a working 8-bit colour bitmap. */
+    public static final int HELLO_FLAG_COLOR = 1 << 1;
 
     public static final int FRAME_FINAL = 1;
     public static final int FRAME_KEYFRAME = 1 << 1;
@@ -92,35 +92,6 @@ public final class WatchProtocol {
         return map;
     }
 
-    /**
-     * Builds a colour-palette update for the changed blocks of a frame. Each
-     * entry is {@code uint16 blockIndex + uint8 GColor8 fg + uint8 GColor8 bg}.
-     *
-     * @return null when the frame has no colour payload to send.
-     */
-    public static Map<Integer, WatchValue> colorUpdates(
-            com.pebblemirror.companion.capture.FrameEncoder.TileFrame frame) {
-        if (frame == null || !frame.colorMode || frame.changedColorBlocks == null
-                || frame.changedColorBlocks.length == 0
-                || frame.colorFg == null || frame.colorBg == null) {
-            return null;
-        }
-        int count = frame.changedColorBlocks.length;
-        byte[] data = new byte[count * 4];
-        int off = 0;
-        for (int i = 0; i < count; i++) {
-            int index = frame.changedColorBlocks[i];
-            data[off++] = (byte) (index & 0xff);
-            data[off++] = (byte) ((index >> 8) & 0xff);
-            data[off++] = frame.colorFg[index];
-            data[off++] = frame.colorBg[index];
-        }
-        Map<Integer, WatchValue> map = new HashMap<>();
-        map.put(KEY_KIND, WatchValue.uint(1, KIND_COLOR));
-        map.put(KEY_DATA, WatchValue.bytes(data));
-        return map;
-    }
-
     public static Map<Integer, WatchValue> status(boolean mirroring, String statusText) {
         Map<Integer, WatchValue> map = new HashMap<>();
         map.put(KEY_KIND, WatchValue.uint(1, KIND_STATUS));
@@ -130,8 +101,10 @@ public final class WatchProtocol {
     }
 
     /**
-     * Split a tile frame into AppMessage-sized chunks. Each tile record is
-     * {@code uint16 index + 8 data bytes}; the watch applies a chunk in order.
+     * Split a tile frame into AppMessage-sized chunks. Mono records are
+     * {@code uint16 index + 8 mask bytes}; colour records are
+     * {@code uint16 index + 20 palette/index bytes}. The watch applies chunks
+     * in order.
      */
     public static List<Map<Integer, WatchValue>> frameMessages(
             com.pebblemirror.companion.capture.FrameEncoder.TileFrame frame,
@@ -142,20 +115,24 @@ public final class WatchProtocol {
             return out;
         }
 
+        int recordBytes = frame.colorMode
+                ? com.pebblemirror.companion.capture.FrameEncoder.COLOR_TILE_RECORD_BYTES
+                : com.pebblemirror.companion.capture.FrameEncoder.MONO_TILE_RECORD_BYTES;
+        int payloadBytes = recordBytes - 2;
         int usable = Math.max(64, Math.min(8000, maxInboxBytes - 320));
-        int maxRecords = Math.max(1, Math.min(725, usable / 10));
+        int maxRecords = Math.max(1, Math.min(725, usable / recordBytes));
 
         for (int start = 0; start < total; start += maxRecords) {
             int count = Math.min(maxRecords, total - start);
-            byte[] data = new byte[count * 10];
+            byte[] data = new byte[count * recordBytes];
             int off = 0;
             for (int i = 0; i < count; i++) {
                 com.pebblemirror.companion.capture.FrameEncoder.TileRecord record =
                         frame.tiles.get(start + i);
                 data[off++] = (byte) (record.index & 0xff);
                 data[off++] = (byte) ((record.index >> 8) & 0xff);
-                System.arraycopy(record.data, 0, data, off, 8);
-                off += 8;
+                System.arraycopy(record.data, 0, data, off, payloadBytes);
+                off += payloadBytes;
             }
 
             int flags = (start + count == total ? FRAME_FINAL : 0);

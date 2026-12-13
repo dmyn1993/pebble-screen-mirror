@@ -35,7 +35,6 @@ enum {
   KIND_CONFIG = 1,
   KIND_FRAME = 2,
   KIND_STATUS = 3,
-  KIND_COLOR = 18,
 
   KIND_HELLO = 10,
   KIND_TOUCH = 11,
@@ -55,6 +54,8 @@ enum {
 enum {
   CONFIG_FLAG_MIRRORING = 1 << 0,
   CONFIG_FLAG_COLOR = 1 << 1,
+  // HELLO flag: this watchapp allocated the 8-bit colour bitmap successfully.
+  HELLO_FLAG_COLOR = 1 << 1,
 };
 
 enum {
@@ -79,8 +80,8 @@ enum {
 #define PROTO_VERSION 2
 #define TILE_BYTES 8
 #define TILE_RECORD_BYTES 10
-#define COLOR_BLOCK 16
-#define MAX_COLOR_BLOCKS 256
+#define COLOR_TILE_DATA_BYTES 30
+#define COLOR_TILE_RECORD_BYTES 32
 #define PAN_STEP 24
 #define CONNECTION_TIMEOUT_MS 9000
 
@@ -93,15 +94,14 @@ static Layer *s_canvas;
 
 static GBitmap *s_display;
 static GBitmap *s_staging;
-// Colour mode (protocol v2): 1-bit mask + 8-bit GColor8 display bitmap.
-static GBitmap *s_mask;
+// Colour mode (protocol v2): a 200x228 GBitmapFormat8Bit display bitmap.
+// Colour tile records carry a 4-color palette and 2-bit indices per pixel, so
+// no separate mask bitmap is needed.
 static GBitmap *s_color_display;
+static int s_color_width;
+static int s_color_height;
 static bool s_color_mode;
 static bool s_color_ready;
-static int s_blocks_x;
-static int s_blocks_y;
-static uint8_t s_block_fg[MAX_COLOR_BLOCKS];
-static uint8_t s_block_bg[MAX_COLOR_BLOCKS];
 static int s_width;
 static int s_height;
 static int s_stride;
@@ -217,58 +217,33 @@ static void copy_status_text(const char *text) {
 
 static int tile_count_total(void) { return s_tiles_x * s_tiles_y; }
 
-static void destroy_color_bitmaps(void) {
-  if (s_mask) {
-    gbitmap_destroy(s_mask);
-    s_mask = NULL;
-  }
+static void destroy_color_bitmap(void) {
   if (s_color_display) {
     gbitmap_destroy(s_color_display);
     s_color_display = NULL;
   }
+  s_color_width = 0;
+  s_color_height = 0;
   s_color_ready = false;
 }
 
-static bool ensure_color_bitmaps(int width, int height) {
-  if (s_mask && s_color_display && s_width == width && s_height == height) {
+static bool ensure_color_bitmap(int width, int height) {
+  if (s_color_display && s_color_width == width && s_color_height == height) {
     return true;
   }
-  destroy_color_bitmaps();
-  s_mask = gbitmap_create_blank(GSize(width, height), GBitmapFormat1Bit);
+  destroy_color_bitmap();
   s_color_display = gbitmap_create_blank(GSize(width, height), GBitmapFormat8Bit);
-  if (!s_mask || !s_color_display) {
-    APP_LOG(APP_LOG_LEVEL_ERROR, "Unable to allocate %dx%d colour bitmaps", width, height);
-    destroy_color_bitmaps();
+  if (!s_color_display) {
+    APP_LOG(APP_LOG_LEVEL_ERROR, "Unable to allocate %dx%d 8-bit colour bitmap",
+            width, height);
     return false;
   }
+  s_color_width = width;
+  s_color_height = height;
   s_color_ready = true;
-  APP_LOG(APP_LOG_LEVEL_INFO, "Colour bitmaps %dx%d mask_stride=%d colour_stride=%d",
-          width, height, gbitmap_get_bytes_per_row(s_mask),
+  APP_LOG(APP_LOG_LEVEL_INFO, "Colour bitmap %dx%d stride=%d", width, height,
           gbitmap_get_bytes_per_row(s_color_display));
   return true;
-}
-
-static void render_color_frame(void) {
-  if (!s_color_ready || !s_mask || !s_color_display || !s_have_frame) {
-    return;
-  }
-  uint8_t *mask = gbitmap_get_data(s_mask);
-  int mask_stride = gbitmap_get_bytes_per_row(s_mask);
-  uint8_t *dst = gbitmap_get_data(s_color_display);
-  int dst_stride = gbitmap_get_bytes_per_row(s_color_display);
-  for (int y = 0; y < s_height; y++) {
-    int block_row = (y / COLOR_BLOCK) * s_blocks_x;
-    int mrow = y * mask_stride;
-    int drow = y * dst_stride;
-    for (int x = 0; x < s_width; x++) {
-      int block = block_row + (x / COLOR_BLOCK);
-      if (block >= MAX_COLOR_BLOCKS) {
-        block = MAX_COLOR_BLOCKS - 1;
-      }
-      int bit = (mask[mrow + (x >> 3)] >> (x & 7)) & 1;
-      dst[drow + x] = bit ? s_block_fg[block] : s_block_bg[block];
-    }
-  }
 }
 
 static bool ensure_bitmaps(int width, int height) {
@@ -320,15 +295,14 @@ static bool ensure_bitmaps(int width, int height) {
 }
 
 static void apply_tile(uint16_t index, const uint8_t *tile) {
-  GBitmap *target = s_color_ready ? s_mask : s_staging;
-  if (!target || index >= tile_count_total()) {
+  if (!s_staging || index >= tile_count_total()) {
     return;
   }
 
   int tx = index % s_tiles_x;
   int ty = index / s_tiles_x;
-  uint8_t *base = gbitmap_get_data(target);
-  int stride = gbitmap_get_bytes_per_row(target);
+  uint8_t *base = gbitmap_get_data(s_staging);
+  int stride = gbitmap_get_bytes_per_row(s_staging);
 
   for (int row = 0; row < TILE_BYTES; row++) {
     int y = ty * TILE_BYTES + row;
@@ -339,15 +313,48 @@ static void apply_tile(uint16_t index, const uint8_t *tile) {
   }
 }
 
+static void apply_color_tile(uint16_t index, const uint8_t *payload) {
+  if (!s_color_ready || !s_color_display || index >= tile_count_total()) {
+    return;
+  }
+  int tx = index % s_tiles_x;
+  int ty = index / s_tiles_x;
+  int stride = gbitmap_get_bytes_per_row(s_color_display);
+  uint8_t *base = gbitmap_get_data(s_color_display);
+  const uint8_t *palette = payload;
+  const uint8_t *indices = payload + 6;
+  for (int row = 0; row < TILE_BYTES; row++) {
+    int y = ty * TILE_BYTES + row;
+    if (y >= s_height) {
+      break;
+    }
+    int rowOffset = y * stride;
+    for (int col = 0; col < TILE_BYTES; col++) {
+      int x = tx * TILE_BYTES + col;
+      if (x >= s_width) {
+        break;
+      }
+      int pixel = row * TILE_BYTES + col;
+      int bit = pixel * 3;
+      int byteIndex = bit >> 3;
+      int shift = bit & 7;
+      int value = indices[byteIndex];
+      if (shift > 5) {
+        value |= indices[byteIndex + 1] << 8;
+      }
+      int colorIndex = (value >> shift) & 0x07;
+      base[rowOffset + x] = palette[colorIndex];
+    }
+  }
+}
+
 static void begin_frame(uint16_t frame_id, bool keyframe) {
   s_frame_id = frame_id;
   s_frame_open = true;
 
-  if (s_color_ready) {
-    if (keyframe) {
-      memset(gbitmap_get_data(s_mask), 0,
-             (size_t)gbitmap_get_bytes_per_row(s_mask) * s_height);
-    }
+  if (s_color_mode) {
+    // Colour frames write pixels directly into the 8-bit display bitmap; no
+    // staging copy is needed (keyframes include every tile).
     return;
   }
 
@@ -375,6 +382,7 @@ static void send_hello(void) {
   dict_write_uint16(iter, MK_HEIGHT, (uint16_t)s_height);
   dict_write_uint16(iter, MK_VERSION, PROTO_VERSION);
   dict_write_uint32(iter, MK_MAX_INBOX, app_message_inbox_size_maximum());
+  dict_write_uint8(iter, MK_FLAGS, s_color_ready ? HELLO_FLAG_COLOR : 0);
 
   if (app_message_outbox_send() != APP_MSG_OK) {
     APP_LOG(APP_LOG_LEVEL_WARNING, "HELLO send failed");
@@ -574,24 +582,11 @@ static void handle_config(DictionaryIterator *iter) {
 
   bool want_color = (flags & CONFIG_FLAG_COLOR) != 0;
   if (want_color) {
-    if (ensure_color_bitmaps(s_width, s_height)) {
-      s_color_mode = true;
-      s_color_ready = true;
-    } else {
-      s_color_mode = false;
-      s_color_ready = false;
-    }
+    ensure_color_bitmap(s_width, s_height);
+    s_color_mode = s_color_ready
+        && s_color_width == s_width && s_color_height == s_height;
   } else {
     s_color_mode = false;
-    destroy_color_bitmaps();
-  }
-  if (s_color_ready) {
-    s_blocks_x = (s_width + COLOR_BLOCK - 1) / COLOR_BLOCK;
-    s_blocks_y = (s_height + COLOR_BLOCK - 1) / COLOR_BLOCK;
-    for (int i = 0; i < MAX_COLOR_BLOCKS; i++) {
-      s_block_fg[i] = 0xff;  // white
-      s_block_bg[i] = 0xc0;  // black
-    }
   }
   if (s_view_off > s_max_off) {
     s_view_off = s_max_off;
@@ -644,7 +639,7 @@ static void handle_status(DictionaryIterator *iter) {
 }
 
 static void handle_frame(DictionaryIterator *iter) {
-  if (!s_display || !(s_staging || s_mask)) {
+  if (!s_display || !s_staging) {
     return;
   }
 
@@ -658,7 +653,8 @@ static void handle_frame(DictionaryIterator *iter) {
       || data->type != TUPLE_BYTE_ARRAY) {
     return;
   }
-  if (data->length < (uint32_t)(count * TILE_RECORD_BYTES)) {
+  int recordBytes = s_color_mode ? COLOR_TILE_RECORD_BYTES : TILE_RECORD_BYTES;
+  if (data->length < (uint32_t)(count * recordBytes)) {
     APP_LOG(APP_LOG_LEVEL_WARNING, "Short frame payload: %d bytes for %d tiles",
             (int)data->length, count);
     return;
@@ -683,14 +679,16 @@ static void handle_frame(DictionaryIterator *iter) {
   const uint8_t *p = data->value->data;
   for (int i = 0; i < count; i++) {
     uint16_t index = (uint16_t)(p[0] | (p[1] << 8));
-    apply_tile(index, p + 2);
-    p += TILE_RECORD_BYTES;
+    if (s_color_mode) {
+      apply_color_tile(index, p + 2);
+    } else {
+      apply_tile(index, p + 2);
+    }
+    p += recordBytes;
   }
 
   if (flags & FRAME_FINAL) {
-    if (s_color_ready) {
-      render_color_frame();
-    } else {
+    if (!s_color_mode) {
       memcpy(gbitmap_get_data(s_display), gbitmap_get_data(s_staging),
              (size_t)s_stride * s_height);
     }
@@ -702,38 +700,6 @@ static void handle_frame(DictionaryIterator *iter) {
     layer_mark_dirty(s_canvas);
     APP_LOG(APP_LOG_LEVEL_DEBUG, "Frame %u applied (%d tiles, flags=%d)",
             frame, count, flags);
-  }
-}
-
-static void handle_color(DictionaryIterator *iter) {
-  if (!s_color_ready) {
-    return;
-  }
-  Tuple *data = dict_find(iter, MK_DATA);
-  if (!data || data->type != TUPLE_BYTE_ARRAY || data->length < 4) {
-    return;
-  }
-  const uint8_t *p = data->value->data;
-  int entries = (int)(data->length / 4);
-  int total = s_blocks_x * s_blocks_y;
-  bool changed = false;
-  for (int i = 0; i < entries; i++) {
-    uint16_t index = (uint16_t)(p[0] | (p[1] << 8));
-    uint8_t fg = p[2];
-    uint8_t bg = p[3];
-    p += 4;
-    if (index >= total || index >= MAX_COLOR_BLOCKS) {
-      continue;
-    }
-    if (s_block_fg[index] != fg || s_block_bg[index] != bg) {
-      s_block_fg[index] = fg;
-      s_block_bg[index] = bg;
-      changed = true;
-    }
-  }
-  if (changed && s_have_frame) {
-    render_color_frame();
-    layer_mark_dirty(s_canvas);
   }
 }
 
@@ -752,9 +718,6 @@ static void inbox_received_callback(DictionaryIterator *iter, void *context) {
       break;
     case KIND_STATUS:
       handle_status(iter);
-      break;
-    case KIND_COLOR:
-      handle_color(iter);
       break;
     default:
       break;
@@ -1027,7 +990,7 @@ static void canvas_update_proc(Layer *layer, GContext *ctx) {
   graphics_context_set_fill_color(ctx, GColorBlack);
   graphics_fill_rect(ctx, bounds, 0, GCornerNone);
 
-  if (s_have_frame && s_color_ready && s_color_display) {
+  if (s_have_frame && s_color_mode && s_color_display) {
     graphics_draw_bitmap_in_rect(ctx, s_color_display, GRect(0, 0, s_width, s_height));
   } else if (s_have_frame && s_display) {
     graphics_draw_bitmap_in_rect(ctx, s_display, GRect(0, 0, s_width, s_height));
@@ -1070,6 +1033,7 @@ static void window_load(Window *window) {
   GRect bounds = layer_get_bounds(root);
 
   ensure_bitmaps(bounds.size.w, bounds.size.h);
+  ensure_color_bitmap(bounds.size.w, bounds.size.h);
 
   s_canvas = layer_create(bounds);
   layer_set_update_proc(s_canvas, canvas_update_proc);
@@ -1165,7 +1129,7 @@ static void deinit(void) {
     gbitmap_destroy(s_staging);
     s_staging = NULL;
   }
-  destroy_color_bitmaps();
+  destroy_color_bitmap();
   window_destroy(s_window);
   s_window = NULL;
 }

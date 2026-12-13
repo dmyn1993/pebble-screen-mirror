@@ -2,7 +2,6 @@ package com.pebblemirror.companion.capture;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 
@@ -118,7 +117,7 @@ public class FrameEncoderTest {
     }
 
     @Test
-    public void colorModeProducesBlockColorsAndKeyframePalette() {
+    public void colorModeUsesPerTilePaletteAndTwoBitIndices() {
         int width = 200;
         int height = 444;
         int[] pixels = solid(width, height, 0xFFFFFFFF); // white
@@ -127,36 +126,43 @@ public class FrameEncoderTest {
                 200, 228, WatchProtocol.MODE_VIEWPORT, 0, 216, true,
                 FrameEncoder.Dither.THRESHOLD, true);
 
+        assertTrue(frame.keyframe);
         assertTrue(frame.colorMode);
-        assertEquals(13, frame.colorBlocksX);
-        assertEquals(15, frame.colorBlocksY);
-        assertNotNull(frame.colorFg);
-        assertEquals(0xff, frame.colorFg[0] & 0xff); // GColorWhite
-        assertEquals(0xc0, frame.colorBg[0] & 0xff); // GColorBlack
-        assertEquals(13 * 15, frame.changedColorBlocks.length);
+        assertEquals(725, frame.tiles.size());
+        FrameEncoder.TileRecord first = frame.tiles.get(0);
+        assertEquals(FrameEncoder.COLOR_TILE_DATA_BYTES, first.data.length);
+        // White maps to GColorWhite in palette entry 0; every index is 0.
+        assertEquals((byte) 0xff, first.data[0]);
+        assertEquals(0, first.data[FrameEncoder.COLOR_PALETTE] & 0xff);
 
-        FrameEncoder.TileFrame next = encoder.encode(pixels, width, height,
+        FrameEncoder.TileFrame unchanged = encoder.encode(pixels, width, height,
                 200, 228, WatchProtocol.MODE_VIEWPORT, 0, 216, false,
                 FrameEncoder.Dither.THRESHOLD, true);
-        assertEquals(0, next.changedColorBlocks.length);
+        assertFalse(unchanged.keyframe);
+        assertTrue(unchanged.tiles.isEmpty());
 
-        // Paint one 16x16 block blue: it must be reported as changed.
-        for (int y = 0; y < 16; y++) {
-            for (int x = 0; x < 16; x++) {
+        // Paint the top-left 8x8 tile blue: only that tile must change.
+        for (int y = 0; y < 8; y++) {
+            for (int x = 0; x < 8; x++) {
                 pixels[y * width + x] = 0xFF0000CC;
             }
         }
         FrameEncoder.TileFrame blue = encoder.encode(pixels, width, height,
                 200, 228, WatchProtocol.MODE_VIEWPORT, 0, 216, false,
                 FrameEncoder.Dither.THRESHOLD, true);
-        assertTrue(blue.changedColorBlocks.length > 0);
-        boolean firstBlock = false;
-        for (int index : blue.changedColorBlocks) {
-            if (index == 0) {
-                firstBlock = true;
+        assertFalse(blue.keyframe);
+        assertEquals(1, blue.tiles.size());
+        assertEquals(0, blue.tiles.get(0).index);
+        assertEquals(FrameEncoder.COLOR_TILE_DATA_BYTES, blue.tiles.get(0).data.length);
+        // The blue palette entry is the low two bits of each channel, i.e. blue.
+        boolean hasBlue = false;
+        for (int i = 0; i < FrameEncoder.COLOR_PALETTE; i++) {
+            int value = blue.tiles.get(0).data[i] & 0xff;
+            if ((value & 0x03) == 0x03) {
+                hasBlue = true;
             }
         }
-        assertTrue(firstBlock);
+        assertTrue(hasBlue);
     }
 
     @Test
