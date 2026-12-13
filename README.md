@@ -528,6 +528,21 @@ Android 的隐私策略会在锁屏/灭屏时停止 MediaProjection（一加/Col
 - 如果彩色下明显掉帧，确认没有同时运行其他占用 BLE 的应用，或换回黑白（改用
   Shizuku 截图/系统录屏）。
 
+### 安装 PBW 时提示 App install failed / 手表上 watchapp 退不出来
+
+先按手表的**返回键**退出 Screen Mirror（或让它回到表盘），再重新安装。没有手表在手边时，
+可以用 `pebble repl` 发送 `AppRunStateStop` 等价停止 watchapp：
+
+```bash
+pebble repl --phone <手机局域网 IP>
+>>> from uuid import UUID
+>>> from libpebble2.protocol.apps import AppRunState, AppRunStateStop
+>>> pebble.send_packet(AppRunState(data=AppRunStateStop(uuid=UUID('be518248-51cb-4b4f-aa58-8c4718411da5'))))
+```
+
+停止后再执行 `pebble install ...` 即可。`pebble emu-button` 只适用于模拟器，
+真机手表按键仍需手动按；上面的 stop 命令只停止 watchapp，不会注入物理按键。
+
 ### 构建 watchapp 报 `FileNotFoundError: .../venv/bin/python`
 
 这是 Windows 原生 SDK 安装器的已知问题。请在 WSL 中安装/运行 Pebble SDK。
@@ -572,7 +587,7 @@ v1.4.0 改动（本地构建，未上传）：
   Shizuku，不可用时回退无障碍；
 - 新增彩色画面：仅 Shizuku 视频 + PBW v1.4.0（协议 v2）；首版 16×16 双色块在真机
   上出现明显马赛克，已改为每 8×8 tile 6 色 + 每像素 3-bit 索引，真机截图确认
-  大色块消失；实测彩色空闲 15–18 fps、重滚动 10–13 fps；
+  大色块消失；实测彩色空闲 15–19 fps、重滚动 10–13 fps；
 - 删除手机端底部“使用说明”卡片、“测试点击屏幕中心”按钮、
   “刷新率上限”设置；
 - 真机验证：状态卡显示“操作注入：自动（Shizuku）”、
