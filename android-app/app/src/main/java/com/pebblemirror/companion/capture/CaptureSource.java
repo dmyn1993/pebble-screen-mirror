@@ -15,6 +15,13 @@ public interface CaptureSource {
     /** Shizuku H.264 video stream (VirtualDisplay + MediaCodec), highest fps. */
     int KIND_SHIZUKU_VIDEO = 4;
 
+    /**
+     * Capture/delivery target used by every source. It is intentionally not a
+     * user setting: the pipeline always tries to keep the freshest frame and
+     * relies on the latest-wins backpressure instead of a manual fps cap.
+     */
+    int TARGET_FPS = 30;
+
     interface Callback {
         void onScaledFrame(int[] pixels, int scaledWidth, int scaledHeight,
                            int phoneWidth, int phoneHeight);

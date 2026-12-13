@@ -30,7 +30,6 @@ import com.google.android.material.button.MaterialButton;
 import com.pebblemirror.companion.capture.CaptureSource;
 import com.pebblemirror.companion.inject.AccessibilityInjector;
 import com.pebblemirror.companion.inject.ShizukuCompat;
-import com.pebblemirror.companion.inject.ShellInjector;
 import com.pebblemirror.companion.pebble.LegacyPebbleLink;
 
 import rikka.shizuku.Shizuku;
@@ -58,7 +57,6 @@ public final class MainActivity extends AppCompatActivity implements MirrorContr
 
     private Spinner modeSpinner;
     private Spinner ditherSpinner;
-    private Spinner fpsSpinner;
     private Spinner injectorSpinner;
     private Spinner captureSpinner;
     private SwitchCompat blindFallbackSwitch;
@@ -95,7 +93,6 @@ public final class MainActivity extends AppCompatActivity implements MirrorContr
 
         modeSpinner = findViewById(R.id.spinner_mode);
         ditherSpinner = findViewById(R.id.spinner_dither);
-        fpsSpinner = findViewById(R.id.spinner_fps);
         injectorSpinner = findViewById(R.id.spinner_injector);
         captureSpinner = findViewById(R.id.spinner_capture);
         blindFallbackSwitch = findViewById(R.id.switch_blind_fallback);
@@ -135,13 +132,11 @@ public final class MainActivity extends AppCompatActivity implements MirrorContr
         updatingSpinners = true;
         modeSpinner.setAdapter(adapter(R.array.mode_labels));
         ditherSpinner.setAdapter(adapter(R.array.dither_labels));
-        fpsSpinner.setAdapter(adapter(R.array.fps_labels));
         injectorSpinner.setAdapter(adapter(R.array.injector_labels));
         captureSpinner.setAdapter(adapter(R.array.capture_labels));
 
         modeSpinner.setSelection(settings.getMode() == 1 ? 1 : 0, false);
         ditherSpinner.setSelection(settings.getDither() == 1 ? 1 : 0, false);
-        fpsSpinner.setSelection(fpsIndex(settings.getFps()), false);
         injectorSpinner.setSelection(settings.getInjector(), false);
         captureSpinner.setSelection(settings.getCapture(), false);
         blindFallbackSwitch.setChecked(settings.isBlindFallback());
@@ -162,7 +157,6 @@ public final class MainActivity extends AppCompatActivity implements MirrorContr
         };
         modeSpinner.setOnItemSelectedListener(listener);
         ditherSpinner.setOnItemSelectedListener(listener);
-        fpsSpinner.setOnItemSelectedListener(listener);
         injectorSpinner.setOnItemSelectedListener(listener);
         captureSpinner.setOnItemSelectedListener(listener);
 
@@ -185,65 +179,16 @@ public final class MainActivity extends AppCompatActivity implements MirrorContr
         int previousCapture = settings.getCapture();
         settings.setMode(modeSpinner.getSelectedItemPosition());
         settings.setDither(ditherSpinner.getSelectedItemPosition());
-        settings.setFps(fpsForIndex(fpsSpinner.getSelectedItemPosition()));
         settings.setInjector(injectorSpinner.getSelectedItemPosition());
         settings.setCapture(captureSpinner.getSelectedItemPosition());
         settings.setBlindFallback(blindFallbackSwitch.isChecked());
         settings.save(this);
-        if (settings.getInjector() == MirrorSettings.INJECTOR_ROOT) {
-            // Ask for root only when the user explicitly selects it.
-            ShellInjector.resetRootDetection();
-            ShellInjector.detectRootAsync();
-            new Handler(Looper.getMainLooper()).postDelayed(this::updateStatus, 2000);
-        }
         if (previousCapture != settings.getCapture() && controller.isMirroring()) {
             Toast.makeText(this, R.string.capture_changed_restart,
                     Toast.LENGTH_SHORT).show();
         }
         controller.setSettings(settings);
         updateStatus();
-    }
-
-    private static int fpsIndex(int fps) {
-        if (fps >= 15) {
-            return 6;
-        }
-        if (fps >= 10) {
-            return 5;
-        }
-        if (fps >= 8) {
-            return 4;
-        }
-        if (fps >= 5) {
-            return 3;
-        }
-        if (fps >= 3) {
-            return 2;
-        }
-        if (fps >= 2) {
-            return 1;
-        }
-        return 0;
-    }
-
-    private static int fpsForIndex(int index) {
-        switch (index) {
-            case 1:
-                return 2;
-            case 2:
-                return 3;
-            case 3:
-                return 5;
-            case 4:
-                return 8;
-            case 5:
-                return 10;
-            case 6:
-                return 15;
-            case 0:
-            default:
-                return 1;
-        }
     }
 
     private void setupButtons() {
@@ -276,15 +221,6 @@ public final class MainActivity extends AppCompatActivity implements MirrorContr
             }
             ShizukuCompat.requestPermission(REQ_SHIZUKU);
             Toast.makeText(this, R.string.shizuku_permission, Toast.LENGTH_SHORT).show();
-        });
-
-        findViewById(R.id.button_test_tap).setOnClickListener(v -> {
-            if (!controller.isMirroring()) {
-                Toast.makeText(this, R.string.need_mirroring, Toast.LENGTH_SHORT).show();
-                return;
-            }
-            controller.injectTestTap();
-            Toast.makeText(this, R.string.test_tap_sent, Toast.LENGTH_SHORT).show();
         });
 
         findViewById(R.id.button_open_watchapp).setOnClickListener(v -> {
@@ -503,7 +439,9 @@ public final class MainActivity extends AppCompatActivity implements MirrorContr
             if (kind == CaptureSource.KIND_MEDIA_PROJECTION) {
                 active = getString(R.string.capture_desc_projection);
             } else if (kind == CaptureSource.KIND_SHIZUKU_VIDEO) {
-                active = getString(R.string.capture_desc_shizuku);
+                active = getString(controller.isColorActive()
+                        ? R.string.capture_desc_shizuku
+                        : R.string.capture_desc_shizuku_mono);
             } else if (kind == CaptureSource.KIND_SHIZUKU) {
                 active = getString(R.string.capture_desc_shizuku_screenshot);
             } else if (kind == CaptureSource.KIND_BLIND) {

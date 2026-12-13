@@ -34,6 +34,8 @@ public final class WatchProtocol {
     public static final int KIND_CONFIG = 1;
     public static final int KIND_FRAME = 2;
     public static final int KIND_STATUS = 3;
+    /** Protocol v2: colour block palette update (foreground/background GColor8). */
+    public static final int KIND_COLOR = 18;
 
     public static final int KIND_HELLO = 10;
     public static final int KIND_TOUCH = 11;
@@ -44,6 +46,9 @@ public final class WatchProtocol {
     public static final int KIND_MODE = 16;
     public static final int KIND_PREVIEW = 17;
     public static final int KIND_DEBUG = 99;
+
+    public static final int CONFIG_FLAG_MIRRORING = 1;
+    public static final int CONFIG_FLAG_COLOR = 1 << 1;
 
     public static final int FRAME_FINAL = 1;
     public static final int FRAME_KEYFRAME = 1 << 1;
@@ -67,14 +72,52 @@ public final class WatchProtocol {
     public static Map<Integer, WatchValue> config(
             int watchWidth, int watchHeight, int maxOffset, int mode,
             boolean mirroring, String statusText) {
+        return config(watchWidth, watchHeight, maxOffset, mode, mirroring,
+                false, statusText);
+    }
+
+    public static Map<Integer, WatchValue> config(
+            int watchWidth, int watchHeight, int maxOffset, int mode,
+            boolean mirroring, boolean color, String statusText) {
         Map<Integer, WatchValue> map = new HashMap<>();
         map.put(KEY_KIND, WatchValue.uint(1, KIND_CONFIG));
         map.put(KEY_WIDTH, WatchValue.uint(2, watchWidth));
         map.put(KEY_HEIGHT, WatchValue.uint(2, watchHeight));
         map.put(KEY_MAX_OFF, WatchValue.uint(2, maxOffset));
         map.put(KEY_MODE, WatchValue.uint(1, mode));
-        map.put(KEY_FLAGS, WatchValue.uint(1, mirroring ? 1 : 0));
+        int flags = (mirroring ? CONFIG_FLAG_MIRRORING : 0)
+                | (color ? CONFIG_FLAG_COLOR : 0);
+        map.put(KEY_FLAGS, WatchValue.uint(1, flags));
         map.put(KEY_TEXT, WatchValue.text(truncate(statusText, 80)));
+        return map;
+    }
+
+    /**
+     * Builds a colour-palette update for the changed blocks of a frame. Each
+     * entry is {@code uint16 blockIndex + uint8 GColor8 fg + uint8 GColor8 bg}.
+     *
+     * @return null when the frame has no colour payload to send.
+     */
+    public static Map<Integer, WatchValue> colorUpdates(
+            com.pebblemirror.companion.capture.FrameEncoder.TileFrame frame) {
+        if (frame == null || !frame.colorMode || frame.changedColorBlocks == null
+                || frame.changedColorBlocks.length == 0
+                || frame.colorFg == null || frame.colorBg == null) {
+            return null;
+        }
+        int count = frame.changedColorBlocks.length;
+        byte[] data = new byte[count * 4];
+        int off = 0;
+        for (int i = 0; i < count; i++) {
+            int index = frame.changedColorBlocks[i];
+            data[off++] = (byte) (index & 0xff);
+            data[off++] = (byte) ((index >> 8) & 0xff);
+            data[off++] = frame.colorFg[index];
+            data[off++] = frame.colorBg[index];
+        }
+        Map<Integer, WatchValue> map = new HashMap<>();
+        map.put(KEY_KIND, WatchValue.uint(1, KIND_COLOR));
+        map.put(KEY_DATA, WatchValue.bytes(data));
         return map;
     }
 

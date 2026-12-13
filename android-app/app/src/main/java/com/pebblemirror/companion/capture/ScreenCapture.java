@@ -51,8 +51,8 @@ public final class ScreenCapture implements CaptureSource {
     private volatile int watchHeight;
     private volatile int mode;
 
-    private volatile int targetFps = 2;
-    private volatile long minFrameIntervalMs = 500;
+    private volatile int targetFps = TARGET_FPS;
+    private volatile long minFrameIntervalMs = 1000L / TARGET_FPS;
     private long lastFrameMs;
     private volatile boolean stopped;
     private boolean released;
@@ -132,7 +132,7 @@ public final class ScreenCapture implements CaptureSource {
 
     @Override
     public void setTargetFps(int fps) {
-        targetFps = Math.max(1, Math.min(15, fps));
+        targetFps = Math.max(1, Math.min(TARGET_FPS, fps));
         minFrameIntervalMs = 1000L / targetFps;
     }
 

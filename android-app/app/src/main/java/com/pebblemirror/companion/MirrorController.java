@@ -50,6 +50,7 @@ public final class MirrorController {
     private WatchLink link;
     private CaptureSource capture;
     private int captureKind = -1;
+    private int watchProtocolVersion = 1;
 
     private int[] latestPixels;
     private int latestScaledWidth;
@@ -204,7 +205,7 @@ public final class MirrorController {
             forceKeyframe = true;
             viewportOffset = ViewportMapper.clampOffset(viewportOffset, maxOffset);
             if (capture != null) {
-                capture.setTargetFps(settings.getFps());
+                capture.setTargetFps(CaptureSource.TARGET_FPS);
                 capture.setWatchConfig(watchWidth, watchHeight, mode);
             }
             if (hasLatestFrame()) {
@@ -268,7 +269,7 @@ public final class MirrorController {
             phoneWidth = newCapture != null ? newCapture.getPhoneWidth() : 0;
             phoneHeight = newCapture != null ? newCapture.getPhoneHeight() : 0;
             if (newCapture != null) {
-                newCapture.setTargetFps(settings.getFps());
+                newCapture.setTargetFps(CaptureSource.TARGET_FPS);
                 newCapture.setWatchConfig(watchWidth, watchHeight, mode);
             }
             updateMaxOffset();
@@ -368,7 +369,9 @@ public final class MirrorController {
                     int height = WatchProtocol.intValue(message, WatchProtocol.KEY_HEIGHT, watchHeight);
                     int inbox = WatchProtocol.intValue(message, WatchProtocol.KEY_MAX_INBOX, maxInbox);
                     int session = WatchProtocol.intValue(message, WatchProtocol.KEY_SEQ, 0);
-                    onWatchHello(width, height, inbox, session);
+                    int version = WatchProtocol.intValue(
+                            message, WatchProtocol.KEY_VERSION, 1);
+                    onWatchHello(width, height, inbox, session, version);
                     break;
                 }
                 case WatchProtocol.KIND_TOUCH: {
@@ -420,19 +423,23 @@ public final class MirrorController {
         });
     }
 
-    private void onWatchHello(int width, int height, int inbox, int session) {
+    private void onWatchHello(int width, int height, int inbox, int session,
+                              int protocolVersion) {
         int newWidth = Math.max(1, Math.min(512, width));
         int newHeight = Math.max(1, Math.min(512, height));
         int newInbox = Math.max(124, Math.min(65535, inbox));
         boolean firstOpen = !watchOpen;
         boolean sessionChanged = session != watchSession;
         watchSession = session;
+        int newProtocolVersion = Math.max(1, protocolVersion);
+        boolean versionChanged = newProtocolVersion != watchProtocolVersion;
         boolean changed = newWidth != watchWidth || newHeight != watchHeight
-                || newInbox != maxInbox || sessionChanged;
+                || newInbox != maxInbox || sessionChanged || versionChanged;
 
         watchWidth = newWidth;
         watchHeight = newHeight;
         maxInbox = newInbox;
+        watchProtocolVersion = newProtocolVersion;
         watchOpen = true;
         watchLastSeenMs = SystemClock.uptimeMillis();
         if (sessionChanged) {
@@ -706,18 +713,6 @@ public final class MirrorController {
         notifyChanged();
     }
 
-    public void injectTestTap() {
-        runOnMain(() -> {
-            if (phoneWidth <= 0 || phoneHeight <= 0) {
-                statusText = appContext.getString(R.string.status_text_no_frame);
-                notifyChanged();
-                return;
-            }
-            int[] point = mapToPhone(watchWidth / 2, watchHeight / 2);
-            injectTap(point[0], point[1]);
-        });
-    }
-
     private int[] mapToPhone(int watchX, int watchY) {
         if (isBlindCapture()) {
             // Whole watch face -> whole phone screen. Blind mode has no
@@ -794,7 +789,7 @@ public final class MirrorController {
         try {
             frame = encoder.encode(pixels, scaledWidth, scaledHeight,
                     watchWidth, watchHeight, mode, viewportOffset, maxOffset,
-                    forceKeyframe, settings.ditherMode());
+                    forceKeyframe, settings.ditherMode(), colorEnabled());
         } catch (Throwable t) {
             Log.e(TAG, "frame encode failed", t);
             encoder.reset();
@@ -863,13 +858,24 @@ public final class MirrorController {
         }
     }
 
+    /** Colour is only produced by the Shizuku video source and a v2 PBW. */
+    private boolean colorEnabled() {
+        return watchProtocolVersion >= 2
+                && captureKind == CaptureSource.KIND_SHIZUKU_VIDEO;
+    }
+
+    /** True when the current streaming setup actually renders in colour. */
+    public boolean isColorActive() {
+        return colorEnabled();
+    }
+
     private void sendConfig() {
         WatchLink current = link;
         if (current == null) {
             return;
         }
         current.send(WatchProtocol.config(watchWidth, watchHeight, maxOffset,
-                mode, mirroring, watchStatus));
+                mode, mirroring, colorEnabled(), watchStatus));
     }
 
     private void sendStatus() {

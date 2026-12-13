@@ -59,18 +59,22 @@ jobs:
 
             Android 手机屏幕镜像到 Pebble Time 2（emery），并支持从手表反向操作手机。
 
-            ### 本次重点（v1.3.0）
+            ### 本次重点（v1.4.0）
 
             - **必须同时升级 APK 和 PBW**：新版 PBW 声明 `companionApp`，官方 Pebble App
-              会启用 PebbleKit2 并发传输，滚动帧率可达 5–9 fps（旧 PBW 回退 Legacy，约 1–2 fps）。
-            - 新增 Shizuku 视频画面来源：隐藏 DisplayManager 镜像 + 硬件 H.264，
-              无需 MediaProjection 授权，也不受锁屏中断影响。
-            - 修复关键帧轰炸（`KEY_TILE_START` 语义）与 H.264 噪声导致的无效刷新。
+              会启用 PebbleKit2 并发传输（滚动帧率约 8–15 fps）。
+            - **新增彩色画面**：仅在“Shizuku 视频”画面来源 + v1.4.0 PBW 下启用；
+              采用 16×16 色块 + 1-bit 细节，优先保证帧率（实测彩色 9.8–13 fps，
+              同场景黑白 9.6–15 fps）。旧 PBW/其他画面来源保持黑白。
+            - **注入方式精简**：删除 Root，只保留 Shizuku 与无障碍；“自动”优先
+              Shizuku，不可用时降级无障碍。
+            - 删除手动帧率上限设置，内部始终按最高帧率 latest-wins 运行。
+            - 删除手机端“使用说明”卡片和“测试点击屏幕中心”按钮。
 
             ### 下载
 
             - `PebbleMirror-${{ github.ref_name }}-debug.apk`：Android 端（debug 签名，可直接侧载）
-            - `ScreenMirror-${{ github.ref_name }}.pbw`：Pebble 端（v1.3.0+ 才支持 PebbleKit2）
+            - `ScreenMirror-${{ github.ref_name }}.pbw`：Pebble 端（v1.4.0+ 支持彩色）
             - `SHA256SUMS.txt`：文件校验
 
             ```powershell

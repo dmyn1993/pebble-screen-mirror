@@ -4,7 +4,7 @@ import android.accessibilityservice.AccessibilityService;
 import android.view.accessibility.AccessibilityEvent;
 
 /**
- * Optional accessibility service used to synthesize gestures without root or
+ * Optional accessibility service used to synthesize gestures without
  * Shizuku. It does not read window content.
  */
 public final class MirrorAccessibilityService extends AccessibilityService {

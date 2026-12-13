@@ -7,7 +7,7 @@ import java.io.ByteArrayOutputStream;
  * access units, extracts SPS/PPS codec configuration and detects keyframes.
  *
  * <p>The stream is produced by {@code shizuku.ScreenCaptureMain} (a MediaCodec
- * H.264 encoder running in a shell/root process). Feeding one complete access
+ * H.264 encoder running in a shell process). Feeding one complete access
  * unit per input buffer to the decoder is required by {@code MediaCodec}; the
  * encoder output is a plain Annex-B elementary stream without container
  * framing, so it must be re-assembled here.</p>

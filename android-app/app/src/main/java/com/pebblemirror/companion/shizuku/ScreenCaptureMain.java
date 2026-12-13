@@ -19,7 +19,7 @@ import java.io.OutputStream;
 import java.nio.ByteBuffer;
 
 /**
- * Runs as shell/root through {@code app_process} (started by the companion app
+ * Runs as the shell user through {@code app_process} (started by the companion app
  * via Shizuku) and streams the phone screen as a raw H.264 Annex-B elementary
  * stream on stdout.
  *

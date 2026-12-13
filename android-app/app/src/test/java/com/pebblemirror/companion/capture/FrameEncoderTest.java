@@ -2,6 +2,7 @@ package com.pebblemirror.companion.capture;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 
@@ -114,6 +115,48 @@ public class FrameEncoderTest {
         assertEquals(1, changed.tiles.size());
         assertEquals(0, changed.tiles.get(0).index);
         assertEquals((byte) 0xFE, changed.tiles.get(0).data[0]);
+    }
+
+    @Test
+    public void colorModeProducesBlockColorsAndKeyframePalette() {
+        int width = 200;
+        int height = 444;
+        int[] pixels = solid(width, height, 0xFFFFFFFF); // white
+        FrameEncoder encoder = new FrameEncoder();
+        FrameEncoder.TileFrame frame = encoder.encode(pixels, width, height,
+                200, 228, WatchProtocol.MODE_VIEWPORT, 0, 216, true,
+                FrameEncoder.Dither.THRESHOLD, true);
+
+        assertTrue(frame.colorMode);
+        assertEquals(13, frame.colorBlocksX);
+        assertEquals(15, frame.colorBlocksY);
+        assertNotNull(frame.colorFg);
+        assertEquals(0xff, frame.colorFg[0] & 0xff); // GColorWhite
+        assertEquals(0xc0, frame.colorBg[0] & 0xff); // GColorBlack
+        assertEquals(13 * 15, frame.changedColorBlocks.length);
+
+        FrameEncoder.TileFrame next = encoder.encode(pixels, width, height,
+                200, 228, WatchProtocol.MODE_VIEWPORT, 0, 216, false,
+                FrameEncoder.Dither.THRESHOLD, true);
+        assertEquals(0, next.changedColorBlocks.length);
+
+        // Paint one 16x16 block blue: it must be reported as changed.
+        for (int y = 0; y < 16; y++) {
+            for (int x = 0; x < 16; x++) {
+                pixels[y * width + x] = 0xFF0000CC;
+            }
+        }
+        FrameEncoder.TileFrame blue = encoder.encode(pixels, width, height,
+                200, 228, WatchProtocol.MODE_VIEWPORT, 0, 216, false,
+                FrameEncoder.Dither.THRESHOLD, true);
+        assertTrue(blue.changedColorBlocks.length > 0);
+        boolean firstBlock = false;
+        for (int index : blue.changedColorBlocks) {
+            if (index == 0) {
+                firstBlock = true;
+            }
+        }
+        assertTrue(firstBlock);
     }
 
     @Test

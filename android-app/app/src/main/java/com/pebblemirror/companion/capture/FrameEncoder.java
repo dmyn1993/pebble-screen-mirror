@@ -15,6 +15,8 @@ import java.util.List;
  */
 public final class FrameEncoder {
     public static final int TILE = 8;
+    /** Edge of one colour block: every tile in it shares a foreground/background pair. */
+    public static final int COLOR_BLOCK = 16;
 
     public enum Dither {
         ATKINSON,
@@ -40,6 +42,14 @@ public final class FrameEncoder {
         public final boolean keyframe;
         public final List<TileRecord> tiles;
 
+        // Optional colour payload (protocol v2, Shizuku video mode only).
+        public boolean colorMode;
+        public int colorBlocksX;
+        public int colorBlocksY;
+        public int[] changedColorBlocks;
+        public byte[] colorFg;
+        public byte[] colorBg;
+
         TileFrame(int frameId, int width, int height, int maxOffset, int mode,
                   boolean keyframe, List<TileRecord> tiles) {
             this.frameId = frameId;
@@ -54,6 +64,7 @@ public final class FrameEncoder {
 
     private byte[] previous;
     private byte[] previousBits;
+    private int[] previousBlockColors;
     private int lastWidth;
     private int lastHeight;
     private int lastMode;
@@ -63,6 +74,7 @@ public final class FrameEncoder {
     public void reset() {
         previous = null;
         previousBits = null;
+        previousBlockColors = null;
         lastWidth = 0;
         lastHeight = 0;
         lastMode = -1;
@@ -73,6 +85,14 @@ public final class FrameEncoder {
                             int watchWidth, int watchHeight,
                             int mode, int offset, int maxOffset,
                             boolean forceKeyframe, Dither dither) {
+        return encode(argb, srcWidth, srcHeight, watchWidth, watchHeight,
+                mode, offset, maxOffset, forceKeyframe, dither, false);
+    }
+
+    public TileFrame encode(int[] argb, int srcWidth, int srcHeight,
+                            int watchWidth, int watchHeight,
+                            int mode, int offset, int maxOffset,
+                            boolean forceKeyframe, Dither dither, boolean colorMode) {
         if (argb == null || srcWidth <= 0 || srcHeight <= 0
                 || watchWidth <= 0 || watchHeight <= 0) {
             return new TileFrame(nextFrameId, watchWidth, watchHeight, maxOffset,
@@ -82,6 +102,17 @@ public final class FrameEncoder {
         int width = watchWidth;
         int height = watchHeight;
         int[] gray = new int[width * height];
+        int blocksX = colorMode ? (width + COLOR_BLOCK - 1) / COLOR_BLOCK : 0;
+        int blocksY = colorMode ? (height + COLOR_BLOCK - 1) / COLOR_BLOCK : 0;
+        int blockCount = blocksX * blocksY;
+        int[] lightR = colorMode ? new int[blockCount] : null;
+        int[] lightG = colorMode ? new int[blockCount] : null;
+        int[] lightB = colorMode ? new int[blockCount] : null;
+        int[] lightCount = colorMode ? new int[blockCount] : null;
+        int[] darkR = colorMode ? new int[blockCount] : null;
+        int[] darkG = colorMode ? new int[blockCount] : null;
+        int[] darkB = colorMode ? new int[blockCount] : null;
+        int[] darkCount = colorMode ? new int[blockCount] : null;
 
         if (mode == com.pebblemirror.companion.protocol.WatchProtocol.MODE_FIT) {
             int x0 = (width - srcWidth) / 2;
@@ -97,7 +128,14 @@ public final class FrameEncoder {
                     if (sx < 0 || sx >= srcWidth) {
                         continue;
                     }
-                    gray[row + x] = luminance(argb[sy * srcWidth + sx]);
+                    int color = argb[sy * srcWidth + sx];
+                    int lum = luminance(color);
+                    gray[row + x] = lum;
+                    if (colorMode) {
+                        accumulateBlock(x, y, color, lum, blocksX,
+                                lightR, lightG, lightB, lightCount,
+                                darkR, darkG, darkB, darkCount);
+                    }
                 }
             }
         } else {
@@ -114,7 +152,14 @@ public final class FrameEncoder {
                     if (sx < 0 || sx >= srcWidth) {
                         continue;
                     }
-                    gray[row + x] = luminance(argb[srcRow + sx]);
+                    int color = argb[srcRow + sx];
+                    int lum = luminance(color);
+                    gray[row + x] = lum;
+                    if (colorMode) {
+                        accumulateBlock(x, y, color, lum, blocksX,
+                                lightR, lightG, lightB, lightCount,
+                                darkR, darkG, darkB, darkCount);
+                    }
                 }
             }
         }
@@ -123,6 +168,28 @@ public final class FrameEncoder {
                 || mode != lastMode || offset != lastOffset;
         boolean hysteresis = !geometryChanged && previousBits != null
                 && previousBits.length == width * height;
+        byte[] colorFg = null;
+        byte[] colorBg = null;
+        int[] blockColors = null;
+        if (colorMode) {
+            colorFg = new byte[blockCount];
+            colorBg = new byte[blockCount];
+            blockColors = new int[blockCount];
+            for (int b = 0; b < blockCount; b++) {
+                byte fg = lightCount[b] > 0
+                        ? toGColor8(lightR[b] / lightCount[b], lightG[b] / lightCount[b],
+                        lightB[b] / lightCount[b])
+                        : (byte) 0xff; // white fallback (never used when all dark)
+                byte bg = darkCount[b] > 0
+                        ? toGColor8(darkR[b] / darkCount[b], darkG[b] / darkCount[b],
+                        darkB[b] / darkCount[b])
+                        : (byte) 0xc0; // black fallback
+                colorFg[b] = fg;
+                colorBg[b] = bg;
+                blockColors[b] = (fg & 0xff) | ((bg & 0xff) << 8);
+            }
+        }
+
         if (dither == Dither.THRESHOLD) {
             if (hysteresis) {
                 thresholdWithHysteresis(gray, previousBits);
@@ -186,6 +253,24 @@ public final class FrameEncoder {
             }
         }
 
+        boolean colorsAllChanged = keyframe || geometryChanged
+                || previousBlockColors == null
+                || previousBlockColors.length != blockCount;
+        int[] changedColorBlocks = null;
+        if (colorMode) {
+            List<Integer> colorChanges = new ArrayList<>();
+            for (int b = 0; b < blockCount; b++) {
+                if (colorsAllChanged || previousBlockColors[b] != blockColors[b]) {
+                    colorChanges.add(b);
+                }
+            }
+            changedColorBlocks = new int[colorChanges.size()];
+            for (int i = 0; i < changedColorBlocks.length; i++) {
+                changedColorBlocks[i] = colorChanges.get(i);
+            }
+            previousBlockColors = blockColors;
+        }
+
         if (keyframe) {
             changed = new ArrayList<>(totalTiles);
             for (int ty = 0; ty < tilesY; ty++) {
@@ -216,7 +301,44 @@ public final class FrameEncoder {
             nextFrameId = 1;
         }
 
-        return new TileFrame(frameId, width, height, maxOffset, mode, keyframe, changed);
+        TileFrame result = new TileFrame(frameId, width, height, maxOffset, mode,
+                keyframe, changed);
+        result.colorMode = colorMode;
+        result.colorBlocksX = blocksX;
+        result.colorBlocksY = blocksY;
+        result.changedColorBlocks = changedColorBlocks;
+        result.colorFg = colorFg;
+        result.colorBg = colorBg;
+        return result;
+    }
+
+    private static void accumulateBlock(int x, int y, int color, int lum, int blocksX,
+                                       int[] lightR, int[] lightG, int[] lightB,
+                                       int[] lightCount, int[] darkR, int[] darkG,
+                                       int[] darkB, int[] darkCount) {
+        int block = (y / COLOR_BLOCK) * blocksX + (x / COLOR_BLOCK);
+        int r = (color >> 16) & 0xff;
+        int g = (color >> 8) & 0xff;
+        int b = color & 0xff;
+        if (lum >= 128) {
+            lightR[block] += r;
+            lightG[block] += g;
+            lightB[block] += b;
+            lightCount[block]++;
+        } else {
+            darkR[block] += r;
+            darkG[block] += g;
+            darkB[block] += b;
+            darkCount[block]++;
+        }
+    }
+
+    /** Q2 channels, matching Pebble's GColorFromRGB (value >> 6 per channel). */
+    private static byte toGColor8(int r, int g, int b) {
+        int rr = Math.min(3, r >> 6);
+        int gg = Math.min(3, g >> 6);
+        int bb = Math.min(3, b >> 6);
+        return (byte) (0xc0 | (rr << 4) | (gg << 2) | bb);
     }
 
     private static int luminance(int color) {

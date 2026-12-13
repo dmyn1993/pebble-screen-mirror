@@ -1,5 +1,50 @@
 # 变更记录 / Changelog
 
+## v1.4.0（本地构建，versionCode 7；等待用户确认后再上传）
+
+1. **注入方式精简：只保留 Shizuku 与无障碍**
+   - 删除 Root 注入（`ShellInjector` 的 root 分支、`su` 探测/授权、`INJECTOR_ROOT`、
+     Root 相关 UI/字符串/文档）；`ShellInjector` 重命名为 `ShizukuInjector`；
+   - 注入“自动”改为 **优先 Shizuku，Shizuku 不可用再降级无障碍**；
+   - 画面来源“自动”保持优先 Shizuku 视频（失败→Shizuku 截图→系统录屏→盲操）。
+
+2. **新增手表彩色画面（仅 Shizuku 视频模式 + PBW 协议 v2）**
+   - 手机端从采集帧提取 16×16 色块的前景/背景 GColor8，色块变化时通过新增的
+     `KIND_COLOR` 消息发送；1-bit mask/tile 协议保持不变，因此 tile 带宽不增加；
+   - 手表端在彩色模式分配 200×228 `GBitmapFormat8Bit` + 1-bit mask，用
+     `GColor8(bit?fg:bg)` 重绘；
+   - 彩色清晰度刻意低于黑白（16×16 色块），以保持接近黑白的帧率；实测滚动
+     9.8–13 fps，同场景黑白 9.6–15 fps；
+   - 旧 PBW（协议 v1）或非 Shizuku 视频来源自动保持黑白，不需要额外设置。
+
+3. **UI/设置精简**
+   - 删除手机 App 底部“使用说明”卡片；
+   - 删除“测试点击屏幕中心”按钮及 `injectTestTap`；
+   - 删除“刷新率上限”设置；采集端内部按 30 fps 目标、发送端 latest-wins，
+     始终争取当前链路最高帧率；
+   - 设置页仍保留：画面来源、盲操兜底、取景、黑白处理、注入方式。
+
+4. **PBW / 版本**
+   - watchapp `PROTO_VERSION` 1 → 2，`package.json` 版本 1.4.0；
+   - APK `versionName 1.4.0`、`versionCode 7`；
+   - 单元测试新增彩色块编码/消息回归测试，共 25 项通过；lint 通过。
+
+### 真机验证（OnePlus PKX110 / Android 16 / Pebble Time 2）
+
+- 状态卡显示“操作注入：自动（Shizuku）”“画面来源：Shizuku 视频（彩色）”；
+- `pebble install --adb` 安装 v1.4.0 PBW 后，`pebble screenshot --adb` 抓取到
+  彩色画面（蓝色标题栏/按钮、灰白内容区），确认 8-bit 彩色渲染正常；
+- 彩色滚动帧率 13.0/9.8 fps（两窗口），同场景黑白 11.4/15.4 fps；彩色 ACK
+  约 57–75 ms，黑白约 37–39 ms；
+- 删除 Root/说明/测试按钮/帧率设置后，真机 UI 截图确认不再出现；
+- 旧 PBW（v1.3.0，协议 v1）自动黑白运行，说明兼容回退正常。
+
+### 待用户确认
+
+- 本次修改**仅在本地构建/提交**，尚未 push 到 GitHub；等用户同意后再推送并发布。
+
+---
+
 ## v1.3.0（本地构建，versionCode 6）
 
 本次的目标是“帧率优先”：把画面采集和手表传输两条链路都换成低延迟方案，

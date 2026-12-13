@@ -1,6 +1,7 @@
 package com.pebblemirror.companion.capture;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import com.pebblemirror.companion.protocol.WatchProtocol;
@@ -63,6 +64,34 @@ public class FrameMessagesTest {
         assertEquals(1, messages.size());
         int flags = WatchProtocol.intValue(messages.get(0), WatchProtocol.KEY_FLAGS, -1);
         assertEquals(WatchProtocol.FRAME_FINAL, flags);
+    }
+
+    @Test
+    public void colorUpdateMessageContainsOnlyChangedBlocks() {
+        FrameEncoder.TileFrame frame = frame(0, true);
+        frame.colorMode = true;
+        frame.colorBlocksX = 13;
+        frame.colorBlocksY = 15;
+        frame.changedColorBlocks = new int[]{0, 7};
+        frame.colorFg = new byte[]{(byte) 0xff, 0, 0, 0, 0, 0, 0, 0x0c};
+        frame.colorBg = new byte[]{(byte) 0xc0, 0, 0, 0, 0, 0, 0, 0x30};
+
+        Map<Integer, WatchValue> colors = WatchProtocol.colorUpdates(frame);
+        assertEquals(WatchProtocol.KIND_COLOR,
+                WatchProtocol.intValue(colors, WatchProtocol.KEY_KIND, -1));
+        byte[] data = colors.get(WatchProtocol.KEY_DATA).bytes;
+        assertEquals(8, data.length);
+        assertEquals(0, data[0] & 0xff);
+        assertEquals(0, data[1] & 0xff);
+        assertEquals(0xff, data[2] & 0xff);
+        assertEquals(0xc0, data[3] & 0xff);
+        assertEquals(7, data[4] & 0xff);
+        assertEquals(0, data[5] & 0xff);
+        assertEquals(0x0c, data[6] & 0xff);
+        assertEquals(0x30, data[7] & 0xff);
+
+        frame.changedColorBlocks = new int[0];
+        assertNull(WatchProtocol.colorUpdates(frame));
     }
 
     @Test

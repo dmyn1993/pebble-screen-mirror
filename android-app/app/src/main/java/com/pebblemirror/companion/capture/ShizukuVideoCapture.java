@@ -20,7 +20,7 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 
 /**
- * Highest-frame-rate capture source: a shell/root helper process started
+ * Highest-frame-rate capture source: a shell helper process started
  * through Shizuku mirrors the physical display into a hardware H.264 encoder
  * (MediaCodec) and streams a raw Annex-B H.264 elementary stream on stdout.
  * This class reads that stream, decodes it with {@link H264VideoDecoder} and
@@ -58,8 +58,8 @@ public final class ShizukuVideoCapture implements CaptureSource {
     private volatile int watchWidth;
     private volatile int watchHeight;
     private volatile int mode;
-    private volatile int targetFps = 2;
-    private volatile long minFrameIntervalMs = 500;
+    private volatile int targetFps = TARGET_FPS;
+    private volatile long minFrameIntervalMs = 1000L / TARGET_FPS;
     private volatile int phoneWidth;
     private volatile int phoneHeight;
 
@@ -146,7 +146,7 @@ public final class ShizukuVideoCapture implements CaptureSource {
 
     @Override
     public void setTargetFps(int fps) {
-        int clamped = Math.max(1, Math.min(15, fps));
+        int clamped = Math.max(1, Math.min(TARGET_FPS, fps));
         targetFps = clamped;
         minFrameIntervalMs = Math.max(1, 1000L / clamped);
         H264VideoDecoder currentDecoder = decoder;

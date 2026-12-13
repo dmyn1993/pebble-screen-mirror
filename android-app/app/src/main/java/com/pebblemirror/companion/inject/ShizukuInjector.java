@@ -16,76 +16,14 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Injects input by running {@code input ...} through Shizuku's shell or a root
- * shell. Commands are serialized on a background thread; gesture methods return
+ * Injects input by running {@code input ...} through Shizuku's shell.
+ * Commands are serialized on a background thread; gesture methods return
  * immediately and report an optimistic result.
  */
-public final class ShellInjector implements GestureInjector {
-    private static final String TAG = "PebbleMirrorShell";
+public final class ShizukuInjector implements GestureInjector {
+    private static final String TAG = "PebbleMirrorShizuku";
     private static final String APP_PACKAGE = "com.pebblemirror.companion";
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
-    private static volatile Boolean rootAvailable;
-
-    public enum Mode {
-        SHIZUKU,
-        ROOT
-    }
-
-    private final Mode mode;
-
-    public ShellInjector(Mode mode) {
-        this.mode = mode;
-    }
-
-    public static void detectRootAsync() {
-        if (rootAvailable != null) {
-            return;
-        }
-        EXECUTOR.execute(() -> rootAvailable = probeRoot());
-    }
-
-    /** Allow the user to re-trigger the root prompt after changing their mind. */
-    public static void resetRootDetection() {
-        rootAvailable = null;
-    }
-
-    public static boolean isRootAvailable() {
-        return Boolean.TRUE.equals(rootAvailable);
-    }
-
-    public static boolean isRootCheckPending() {
-        return rootAvailable == null;
-    }
-
-    private static boolean probeRoot() {
-        Process process = null;
-        try {
-            process = new ProcessBuilder("su", "-c", "id")
-                    .redirectErrorStream(true)
-                    .start();
-            // Wait first: a root manager prompt can otherwise block readLine()
-            // forever and leave the detection thread stuck.
-            if (!process.waitFor(3, TimeUnit.SECONDS)) {
-                process.destroy();
-                return false;
-            }
-            StringBuilder output = new StringBuilder();
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(
-                    process.getInputStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    output.append(line).append('\n');
-                }
-            }
-            return process.exitValue() == 0 && output.toString().contains("uid=0");
-        } catch (Exception e) {
-            return false;
-        } finally {
-            if (process != null) {
-                process.destroy();
-            }
-        }
-    }
 
     @Override
     public boolean tap(int x, int y) {
@@ -228,13 +166,9 @@ public final class ShellInjector implements GestureInjector {
         EXECUTOR.execute(() -> {
             long started = SystemClock.elapsedRealtime();
             try {
-                if (mode == Mode.SHIZUKU) {
-                    String output = ShizukuCompat.run(command);
-                    if (!output.isEmpty()) {
-                        Log.i(TAG, "shizuku output: " + output.trim());
-                    }
-                } else {
-                    runRoot(command);
+                String output = ShizukuCompat.run(command);
+                if (!output.isEmpty()) {
+                    Log.i(TAG, "shizuku output: " + output.trim());
                 }
                 Log.i(TAG, "command finished in "
                         + (SystemClock.elapsedRealtime() - started) + "ms");
@@ -245,34 +179,13 @@ public final class ShellInjector implements GestureInjector {
         return true;
     }
 
-    private static void runRoot(String command) throws Exception {
-        Process process = new ProcessBuilder("su", "-c", command)
-                .redirectErrorStream(true)
-                .start();
-        if (!process.waitFor(5, TimeUnit.SECONDS)) {
-            process.destroy();
-            throw new IllegalStateException("Root command timed out: " + command);
-        }
-        StringBuilder output = new StringBuilder();
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
-                process.getInputStream(), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                output.append(line).append('\n');
-            }
-        }
-        if (process.exitValue() != 0) {
-            Log.w(TAG, "Root command exited " + process.exitValue() + ": " + output);
-        }
-    }
-
     @Override
     public String describe() {
-        return mode == Mode.SHIZUKU ? "Shizuku" : "Root";
+        return "Shizuku";
     }
 
     @Override
     public boolean isAvailable() {
-        return mode == Mode.SHIZUKU ? ShizukuCompat.isAvailable() : isRootAvailable();
+        return ShizukuCompat.isAvailable();
     }
 }

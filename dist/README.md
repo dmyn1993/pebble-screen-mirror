@@ -27,4 +27,4 @@ pebble install --phone <手机局域网 IP>
 ```
 
 首次使用请确认官方 Pebble 应用（`coredevices.coreapp`）已安装、手表已配对，
-并保持 **Legacy PebbleKit** 开启。详细说明见仓库根目录 `README.md`。
+并保持手表已配对。v1.4.0 起 PBW 声明 `companionApp`，官方应用会自动走 PebbleKit2；彩色画面需要 APK 与 PBW 都是 v1.4.0+。详细说明见仓库根目录 `README.md`。

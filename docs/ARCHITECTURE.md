@@ -22,25 +22,25 @@
 
 | 类 | 职责 |
 |---|---|
-| `MirrorApp` | 初始化 `MirrorController`、通知渠道、Root 探测 |
-| `MainActivity` | 录屏授权、状态、设置（画面来源/盲操兜底/Shizuku）、入口 |
-| `MirrorService` | 前台服务；选择并持有画面来源、`LegacyPebbleLink`；负责失败回退链 |
+| `MirrorApp` | 初始化通知渠道、恢复息屏设置 |
+| `MainActivity` | 录屏授权、状态、设置（画面来源/取景/盲操兜底/注入方式）、入口 |
+| `MirrorService` | 前台服务；选择并持有画面来源、PebbleKit2/Legacy 传输；负责失败回退链 |
 | `ScreenTimeoutManager` | 镜像时临时把系统息屏时间设为“永不”，停止/异常退出后恢复原值 |
 | `TouchTrailOverlay` | 手机坐标的触摸轨迹状态，约 3 秒过期 |
 | `TouchOverlayController` / `TouchTrailView` | 手机屏幕悬浮窗画轨迹；镜像编码前擦除同一轨迹区域 |
-| `CaptureSource` | 画面来源接口：MediaProjection / Shizuku / 盲操 |
+| `CaptureSource` | 画面来源接口：Shizuku 视频 / MediaProjection / Shizuku 截图 / 盲操 |
 | `ScreenCapture` | MediaProjection：VirtualDisplay + ImageReader；缩放；回调 ARGB 像素 |
 | `ShizukuScreenCapture` | Shizuku 截图：`screencap -p` 流（优先）或逐帧拉取（回退） |
 | `BlindCapture` | 盲操兜底：不采集画面，生成 200×228 触摸板图片，触摸映射到整块手机屏幕 |
 | `CaptureFrames` | 真实显示尺寸读取、整屏 Bitmap 缩放公共逻辑 |
-| `FrameEncoder` | 1-bit 抖动、LSB-first 打包、8×8 tile、帧差分 |
+| `FrameEncoder` | 1-bit 抖动、LSB-first 打包、8×8 tile、帧差分；彩色模式 16×16 色块 |
 | `ViewportMapper` | 视口/整屏几何、触摸坐标映射 |
 | `MirrorController` | 会话状态、帧发送、触摸手势、心跳、UI 通知、盲操全屏映射 |
-| `LegacyPebbleLink` | PebbleKit Classic 广播、JSON、ACK/NACK、发送队列 |
-| `WatchProtocol` | AppMessage key/kind、tile 分块、CONFIG/STATUS |
+| `LegacyPebbleLink` / `PebbleKit2Link` | 两种 `WatchLink` 传输（广播 / Binder 并发） |
+| `WatchProtocol` | AppMessage key/kind、tile 分块、彩色块消息、CONFIG/STATUS |
 | `WatchValue` | 轻量 AppMessage 值模型 |
-| `AccessibilityInjector` / `ShellInjector` / `InjectorFactory` | 三种注入方式 |
-| `PathInjectorMain` | app_process helper：Shizuku/Root 单进程、按真实时长注入路径 |
+| `AccessibilityInjector` / `ShizukuInjector` / `InjectorFactory` | 两种注入方式（AUTO 优先 Shizuku） |
+| `PathInjectorMain` | app_process helper：Shizuku 单进程、按真实时长注入路径 |
 | `MirrorAccessibilityService` | 可选的无障碍手势服务 |
 | `ShizukuCompat` | Shizuku binder/权限/shell 封装（含二进制命令与长驻进程） |
 | `TouchGesture` | down/move/up → tap/long-press/swipe（手表已先判 tap/long 时作为回退） |
@@ -65,7 +65,9 @@
 ## 2. 数据流
 
 ```
-CaptureSource（三选一）
+CaptureSource（自动优先级）
+  ├─ ShizukuVideoCapture：app_process helper → 隐藏 DisplayManager 镜像
+  │     → 硬件 H.264 → App 内 MediaCodec 解码 → ImageReader → ARGB
   ├─ ScreenCapture：MediaProjection → ImageReader (480×H) → Bitmap
   ├─ ShizukuScreenCapture：Shizuku shell `screencap -p | base64` 文本流
   │     → 解码 PNG → Bitmap（失败时逐帧 `screencap -p` 拉取）
@@ -74,24 +76,21 @@ CaptureSource（三选一）
   → int[] ARGB
   → MirrorController.onScaledFrame
   → FrameEncoder.encode
-       ├─ 灰度
-       ├─ Atkinson / 阈值
-       ├─ LSB-first 打包
-       └─ 与上一帧比较，生成 changed tiles
-  → WatchProtocol.frameMessages（8K 下整帧一条，小 inbox 才分块）
-  → LegacyPebbleLink 队列
-  → SEND 广播
-  → 官方 Pebble 应用 PebbleKitClassic
+       ├─ 灰度 / 抖动 / LSB-first 打包
+       ├─ 彩色模式：16×16 色块统计前景/背景 GColor8
+       └─ 与上一帧比较，生成 changed tiles + colour blocks
+  → WatchProtocol.frameMessages + colorUpdates（8K 下整帧一条，小 inbox 才分块）
+  → WatchLink（PebbleKit2 并发 / Legacy 广播）
+  → 官方 Pebble 应用
   → AppMessage
-  → 手表 staging bitmap
-  → FINAL：staging → display → layer_mark_dirty
+  → 手表：黑白模式 staging/display 1-bit；彩色模式 mask + GBitmapFormat8Bit 重绘
 ```
 
 失败回退链（`MirrorService.chooseFallback`）：
 
 ```
-系统录屏失败 ──(自动模式且 Shizuku 可用)──→ Shizuku 截图失败 ──(盲操兜底开启)──→ 盲操
-     └──────────────(盲操兜底开启)──────────────────────────────────────────────↑
+Shizuku 视频失败 → Shizuku 截图失败 → 盲操（盲操兜底开启时）
+系统录屏失败 ──(AUTO 且 Shizuku 可用)──→ Shizuku 视频/截图 → 盲操兜底
 ```
 
 盲操模式没有画面，但继续通过 PebbleKit 发送 `CONFIG/STATUS`（`flags=1`）让手表保持
@@ -159,23 +158,29 @@ v1.2.x 为了避免官方应用里 PebbleKit2 发送端支持不完整，watchap
 | `pebble-shizuku-capture` HandlerThread | Shizuku 截图策略切换、看门狗、逐帧拉取调度 |
 | `pebble-shizuku-stream` 线程 | 读取 `screencap -p \| base64` 文本流并解码 |
 | `pebble-shizuku-pull` 线程池 | 逐帧 `screencap -p` 二进制拉取回退 |
+| `pebble-video-helper` 线程 | 读取 H.264 helper stdout、增量 Annex-B 组帧 |
+| `pebble-h264-decode` HandlerThread | MediaCodec 解码 + ImageReader YUV→ARGB |
 | `pebble-blind-capture` HandlerThread | 合成触摸板图片的绘制与回调 |
-| `PebbleMirrorShell` 单线程池 | Shizuku/Root shell 命令串行执行 |
+| `PebbleMirrorShizuku` 单线程池 | Shizuku shell 命令串行执行 |
 | 无障碍主线程 | `dispatchGesture` / `performGlobalAction` |
 
 - `onScaledFrame` 在采集线程把 `int[]` 的所有权交给 controller（每次采集新数组），
   避免大数组拷贝。
 - `LegacyPebbleLink` 的队列和 `pending` 都在 main 线程访问；`FrameJob` 串行发完
   一条消息等 ACK 再发下一条。
-- 编码在 main 线程执行；200×228 的 Atkinson 约几毫秒到十几毫秒，1–3 fps 下可以
-  接受。若以后要更高帧率，可把 `FrameEncoder.encode` 移到单独线程。
+- 编码仍在 main 线程执行；彩色模式颜色统计和 1-bit 编码大约几毫秒到十几毫秒，
+  在 30 fps 采集目标下仍可接受（实际发送由 BLE 带宽决定）。
 
 ## 5. 带宽/内存预算
 
 - 单帧原始 1-bit：`ceil(200/8) * 228 = 5700` 字节。
 - tile 形式：`25 * 29 * 8 = 5800` 字节（最后一 tile 行有 4 行 padding）。
 - 关键帧消息：7250 字节 DATA + 字典开销，仍在 8K 内；小 inbox 时按上限分块。
-- 手表 bitmap：`28 * 228 * 2 ≈ 12.8KB`；app RAM 约 5.8KB + 位图堆。
+- 手表黑 bitmap：两块 1-bit（约 12.8KB）。
+- 彩色模式额外：200×228 8-bit GBitmap（约 45.6KB）+ 1-bit mask（约 5.8KB）；
+  emery app heap 约 120KB，实测可分配。
+- 彩色块消息：每块 4 字节（块索引 + 前景/背景 GColor8），最多 195 块 ≈ 780 字节；
+  只在颜色变化时发送。
 - 手机缩放图：200×444×4 ≈ 355KB；采集 bitmap：480×1067×4 ≈ 2MB，单帧生命周期。
 - 帧差分后，静态页面通常 0 tile；滚动/翻页时才发送大量 tile。
 
@@ -185,7 +190,7 @@ v1.2.x 为了避免官方应用里 PebbleKit2 发送端支持不完整，watchap
   Legacy 链路仍为 1 帧，因为官方应用的广播收集器串行处理；
 - 采集端最多保留“最新一帧”（latest-wins），发送慢时直接丢旧帧；
 - Shizuku 视频输入侧维护 AU 解析缓冲；解码器输入队列超过 60 个非关键帧时丢弃；
-- 帧率上限 1–15 fps 可调，实际帧率由 BLE 带宽与官方应用决定。
+- 不再提供手动帧率上限：采集端按 30 fps 目标、发送端按最新帧丢弃；实际帧率由 BLE 带宽与官方应用决定。
 
 ## 6. 权限、画面来源与注入
 
@@ -207,20 +212,21 @@ CaptureSource
   读取不到画面超过 8 秒会切换逐帧拉取，再失败才上报错误并进入回退链。
 - 盲操模式下前台服务不申请 MediaProjection，避免系统收回录屏类型的前台服务；
   Android 14+ 使用 `specialUse` 前台服务类型（manifest 里声明 subtype）。
-- 不需要 root；盲操只需要已有的触摸注入方式（无障碍 / Shizuku / Root 任一）。
+- 不需要 root；盲操只需要 Shizuku 或无障碍注入。
 
 注入：
 
 ```
 InjectorFactory.create(settings.injector)
-  ├─ 无障碍：MirrorAccessibilityService.dispatchGesture / performGlobalAction
+  ├─ AUTO：Shizuku 可用则 Shizuku，否则无障碍
   ├─ Shizuku：Shizuku.newProcess("sh -c input ...")
-  └─ Root：ProcessBuilder("su", "-c", "input ...")
+  └─ 无障碍：MirrorAccessibilityService.dispatchGesture / performGlobalAction
 ```
 
-- 无障碍优先：无需 root、延迟低，支持完整折线路径手势（画圈/S 形）。
-- Shizuku/Root：点击/按键仍用 `input`；路径用 `PathInjectorMain` 通过
-  `app_process` 以 shell/root 身份运行，在**一个进程**里用
+- 自动模式优先 Shizuku（路径注入更完整）；Shizuku 不可用时回退无障碍，
+  无需额外授权也能操作。
+- Shizuku：点击/按键仍用 `input`；路径用 `PathInjectorMain` 通过
+  `app_process` 以 Shizuku shell 身份运行，在**一个进程**里用
   `InputManagerGlobal.injectInputEvent` 按真实时间间隔注入所有点。避免每个点
   启动一个 `input` 进程（约 20ms/点）导致回放变慢；helper 不可用时才回退到
   限制点数的 `input motionevent`。
@@ -231,7 +237,7 @@ InjectorFactory.create(settings.injector)
   ≥500ms）、swipe（其余）。长按用 700ms 的 `input swipe x y x y 700` 或 700ms
   的无障碍 stroke 重放。
 - 路径是“松手后回放完整折线”（最多 256 个点），不是实时指针；无障碍模式一条
-  `GestureDescription` 连续重放，能保留圆圈/S 形。Shizuku/Root 的
+  `GestureDescription` 连续重放，能保留圆圈/S 形。Shizuku 的
   `PathInjectorMain` 也用一个 `app_process` 进程按 `DURATION` 分段时间注入，
   不再受逐点 shell 启动开销影响；`input motionevent` 只作为兼容回退。
 
@@ -254,5 +260,5 @@ InjectorFactory.create(settings.injector)
 - 实时拖动：见 6。
 - 更高帧率：把编码移出 main 线程；在 AppMessage 之外考虑 DataLogging（仅手表→
   手机，不适合画面）。
-- 颜色：emery 是 64 色，但 1-bit 最省带宽；若要做 4 级灰度，需要 2-bit tile 和
-  更大的带宽预算。
+- 颜色：v1.4.0 已实现 16×16 色块 + 1-bit mask（仅 Shizuku 视频 + PBW 协议 v2）。
+  若要逐像素彩色，需要 8-bit/4-bit tile 协议和更大的带宽预算，帧率会明显下降。

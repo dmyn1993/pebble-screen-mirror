@@ -10,8 +10,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Runs as shell/root through app_process. It injects the entire path from one
- * process, so the Shizuku/Root path has no per-point {@code input} startup
+ * Runs as the shell user through app_process. It injects the entire path from one
+ * process, so the Shizuku path has no per-point {@code input} startup
  * cost and can preserve both shape and real gesture duration.
  *
  * Usage: PathInjectorMain <durationMs> <x0> <y0> <x1> <y1> ...

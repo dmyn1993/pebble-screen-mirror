@@ -11,7 +11,6 @@ public final class MirrorSettings {
     private static final String PREFS = "mirror_settings";
     private static final String KEY_MODE = "mode";
     private static final String KEY_DITHER = "dither";
-    private static final String KEY_FPS = "fps";
     private static final String KEY_INJECTOR = "injector";
     private static final String KEY_CAPTURE = "capture";
     private static final String KEY_BLIND_FALLBACK = "blind_fallback";
@@ -19,13 +18,11 @@ public final class MirrorSettings {
     public static final int INJECTOR_AUTO = 0;
     public static final int INJECTOR_ACCESSIBILITY = 1;
     public static final int INJECTOR_SHIZUKU = 2;
-    public static final int INJECTOR_ROOT = 3;
 
     /**
-     * Where the watch picture comes from. AUTO means "try the system
-     * MediaProjection capture first, then Shizuku screenshot capture if that
-     * fails"; it is the default so a modified/OEM-crippled system capture can
-     * still fall through to the Shizuku path without extra taps.
+     * Where the watch picture comes from. AUTO prefers the Shizuku video
+     * stream (no MediaProjection consent, highest frame rate), then falls back
+     * to Shizuku screenshot capture, then to the system capture.
      */
     public static final int CAPTURE_AUTO = 0;
     public static final int CAPTURE_PROJECTION = 1;
@@ -34,7 +31,6 @@ public final class MirrorSettings {
 
     private int mode = WatchProtocol.MODE_VIEWPORT;
     private int dither = 1;
-    private int fps = 2;
     private int injector = INJECTOR_AUTO;
     private int capture = CAPTURE_AUTO;
     private boolean blindFallback = true;
@@ -44,7 +40,6 @@ public final class MirrorSettings {
         MirrorSettings settings = new MirrorSettings();
         settings.mode = prefs.getInt(KEY_MODE, WatchProtocol.MODE_VIEWPORT);
         settings.dither = prefs.getInt(KEY_DITHER, 1);
-        settings.fps = Math.max(1, Math.min(15, prefs.getInt(KEY_FPS, 2)));
         settings.injector = prefs.getInt(KEY_INJECTOR, INJECTOR_AUTO);
         settings.capture = prefs.getInt(KEY_CAPTURE, CAPTURE_AUTO);
         settings.blindFallback = prefs.getBoolean(KEY_BLIND_FALLBACK, true);
@@ -57,7 +52,6 @@ public final class MirrorSettings {
                 .edit()
                 .putInt(KEY_MODE, mode)
                 .putInt(KEY_DITHER, dither)
-                .putInt(KEY_FPS, fps)
                 .putInt(KEY_INJECTOR, injector)
                 .putInt(KEY_CAPTURE, capture)
                 .putBoolean(KEY_BLIND_FALLBACK, blindFallback)
@@ -67,7 +61,6 @@ public final class MirrorSettings {
     private void sanitize() {
         setMode(mode);
         setDither(dither);
-        setFps(fps);
         setInjector(injector);
         setCapture(capture);
     }
@@ -93,20 +86,12 @@ public final class MirrorSettings {
         return dither == 1 ? FrameEncoder.Dither.THRESHOLD : FrameEncoder.Dither.ATKINSON;
     }
 
-    public int getFps() {
-        return fps;
-    }
-
-    public void setFps(int fps) {
-        this.fps = Math.max(1, Math.min(15, fps));
-    }
-
     public int getInjector() {
         return injector;
     }
 
     public void setInjector(int injector) {
-        this.injector = Math.max(0, Math.min(3, injector));
+        this.injector = Math.max(0, Math.min(INJECTOR_SHIZUKU, injector));
     }
 
     public int getCapture() {

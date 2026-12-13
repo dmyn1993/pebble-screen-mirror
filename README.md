@@ -3,18 +3,20 @@
 [![Build](https://github.com/dmyn1993/pebble-screen-mirror/actions/workflows/build.yml/badge.svg)](https://github.com/dmyn1993/pebble-screen-mirror/actions/workflows/build.yml)
 [![Release](https://img.shields.io/github/v/release/dmyn1993/pebble-screen-mirror)](https://github.com/dmyn1993/pebble-screen-mirror/releases/latest)
 
-把 Android 手机屏幕以 **200×228 黑白画面**镜像到 Pebble Time 2（emery），并用
-手表的触摸屏 / 按键反向操作手机。手机端支持三种注入方式：
+把 Android 手机屏幕以 **200×228 黑白 / 彩色画面**镜像到 Pebble Time 2（emery），
+并用触摸屏 / 按键反向操作手机。手机端支持两种注入方式：
 
-1. **无障碍服务**（推荐，无需 root）
-2. **Shizuku**（shell 权限；Shevery 等兼容实现也可）
-3. **Root**（`su`）
+1. **Shizuku**（shell 权限；Shevery 等兼容实现也可）
+2. **无障碍服务**（无需额外授权）
+
+“自动”注入优先用 **Shizuku**，Shizuku 不可用时才降级到无障碍服务。Root 注入已移除。
 
 手机端画面来源支持四种（在应用设置里选择）：
 
 1. **Shizuku 视频（最高帧率，推荐）**：通过 Shizuku 启动 `app_process` helper，
    用隐藏 API 创建镜像虚拟显示，硬件 H.264 编码后经管道回传，App 内硬件解码。
-   无 MediaProjection 授权弹窗、无锁屏中断、可跑满 15 fps 上限。
+   无 MediaProjection 授权弹窗、无锁屏中断；此模式还支持**手表彩色画面**
+   （16×16 彩色块 + 1-bit 细节，兼顾帧率）。
 2. **系统录屏**（MediaProjection）：不需要 Shizuku，但受 OEM ROM 修改影响。
 3. **Shizuku 截图**（shell `screencap`；视频/系统录屏都不可用时的兼容兜底）。
 4. **盲操模式**（不传输画面，只保留触摸注入，作为最终兜底）。
@@ -23,17 +25,18 @@
 自动回退到 Shizuku 截图，再失败且开启了“画面获取失败时自动切换盲操兜底”就进入
 盲操模式。应用界面会**跟随手机系统语言自动显示中文或英文**，不需要手动切换。
 
-> **v1.3.0 需要同时升级手表 PBW**：新版 PBW 在 `package.json` 里声明了
+> **v1.4.0 需要同时升级手表 PBW**：新 PBW 在 `package.json` 里声明了
 > `companionApp`，官方 Pebble App 会为它启用 **PebbleKit2** 传输；手机端据此把
-> 多条 AppMessage 并发发送（不再逐条等 ACK）。实测手表帧率从约 1–2 fps 提升到
-> 滚动时 **5–9 fps**。旧 PBW 仍能用（自动回退到 Legacy 广播），但只有约 1–2 fps。
+> 多条 AppMessage 并发发送（不再逐条等 ACK）。实测滚动时 **8–15 fps**。
+> 彩色画面还需要 v1.4.0 PBW（协议 v2）；旧 PBW 自动回退到 Legacy 广播/黑白模式，
+> 功能可用但只有约 1–2 fps。
 
 > **直接下载**：最新 APK / PBW 在
 > [Releases](https://github.com/dmyn1993/pebble-screen-mirror/releases/latest)。
 > 无需自己构建；源码构建见第 3–5 节。
 
 > 帧率受 Pebble 蓝牙 AppMessage 带宽限制：新版 PBW + PebbleKit2 下，静态页面只在
-> 内容变化时发送（几乎不占带宽），滚动/翻页约 **5–9 fps**；播放视频仍不适合。
+> 内容变化时发送（几乎不占带宽），滚动/翻页约 **8–15 fps**；播放视频仍不适合。
 > 旧 PBW 或官方 App 不支持 PebbleKit2 时回退到 Legacy 广播，约 **1–2 fps**。
 
 ## 图标
@@ -52,8 +55,8 @@
 ┌───────────────────────────────────┐
 │ Pebble Time 2 (emery)             │
 │  Screen Mirror watchapp (C)       │
-│  · 1-bit GBitmap 200×228          │
-│  · 差分 tile / 关键帧             │
+│  · 1-bit tile 差分 200×228        │
+│  · 彩色：16×16 色块 + GBitmap8Bit │
 │  · touch_service 原始触摸         │
 │  · 上/下键平移、Select 主页       │
 └───────────────┬───────────────────┘
@@ -72,9 +75,10 @@
 │    Shizuku 视频 → 系统录屏 →       │
 │    Shizuku 截图 → 盲操            │
 │  · 缩放 / 抖动 / 8×8 tile 差分     │
+│  · 彩色块提取（仅 Shizuku 视频）   │
 │  · 背压、关键帧、PebbleKit2 并发   │
 │  · 触摸→手机坐标映射               │
-│  · 无障碍 / Shizuku / Root 注入    │
+│  · 注入：Shizuku → 无障碍（降级）  │
 └───────────────────────────────────┘
 ```
 
@@ -110,7 +114,7 @@ pebble-screen-mirror/
 ├── android-app/              # Android Studio / Gradle 工程（纯 Java）
 │   └── app/src/main/java/com/pebblemirror/companion/
 │       ├── capture/          # Shizuku 视频 / 系统录屏 / Shizuku 截图 / 盲操
-│       ├── inject/           # 无障碍 / Shizuku / Root 注入
+│       ├── inject/           # Shizuku / 无障碍注入
 │       ├── pebble/           # PebbleKit2 Binder + Legacy 广播桥
 │       ├── shizuku/          # app_process helper（VirtualDisplay + H.264）
 │       └── protocol/         # AppMessage 字典 / tile 协议
@@ -154,7 +158,8 @@ pebble-screen-mirror/
   仅作为无 WSL 时的备选；CI 使用 Ubuntu。
 - 目标平台：`emery`（Pebble Time 2）。代码使用动态尺寸，理论上可扩展到 flint，
   但当前只构建/验证了 emery。
-- **PBW 必须与 APK 同版本（v1.3.0+）** 才能启用 PebbleKit2 高帧率传输。
+- **PBW 必须与 APK 同版本（v1.4.0+）** 才能启用彩色画面；v1.3.0+ 的 PBW 仍可
+  黑白高帧率运行。旧 PBW 会自动回退 Legacy 广播。
 
 ### 手机端
 
@@ -168,10 +173,9 @@ pebble-screen-mirror/
 - 录屏：MediaProjection（每次开始镜像时系统弹窗确认）。使用“Shizuku 视频”、
   “Shizuku 截图”或“盲操模式”时不需要 MediaProjection 授权。
 - 通知：Android 13+ 前台服务通知。
-- 操作注入（三选一）：
-  - 无障碍服务：系统设置 → 无障碍 → Pebble 屏幕镜像。
+- 操作注入（自动优先 Shizuku，其次无障碍）：
   - Shizuku：安装并启动 Shizuku，授予本应用权限。
-  - Root：Magisk / KernelSU 等提供 `su`。
+  - 无障碍服务：系统设置 → 无障碍 → Pebble 屏幕镜像。
 - Shizuku 视频 / 截图：需要 Shizuku 运行并授权本应用。视频模式通过
   `app_process` helper 使用隐藏 DisplayManager API + 硬件 H.264，不弹录屏授权；
   截图模式走 shell `screencap -p`。两者都不需要 MediaProjection。
@@ -280,8 +284,7 @@ pebble install --adb <设备序列号> ScreenMirror-vX.Y.Z.pbw
 3. 在手表上打开 **Screen Mirror**。它会显示 “Waiting for phone”。
 4. 打开手机上的 **Pebble 屏幕镜像**：
    - 建议先点“开启无障碍手势”，在系统设置中启用；
-   - 或点“授权 Shizuku”；
-   - 或把“操作注入方式”切到 Root，在 Magisk/KernelSU 弹窗中授权。
+   - 或点“授权 Shizuku”（推荐；自动模式会优先 Shizuku）。
 5. 点 **开始镜像**，允许系统录屏。Android 14+ 已请求“整个屏幕”；如果 OEM
    弹窗仍显示“单个应用”，请手动改成“整个屏幕”，否则只能镜像选中的应用。
    应用会同时向官方 Pebble 应用发送
@@ -298,12 +301,14 @@ pebble install --adb <设备序列号> ScreenMirror-vX.Y.Z.pbw
    - **返回键**：Android 返回。
    - **长按返回键**：退出 watchapp（系统行为）。
 7. 手机端可设置：
-   - 画面来源：自动（系统录屏 → Shizuku 截图）/ 系统录屏 / Shizuku 截图 / 盲操模式
+   - 画面来源：自动（Shizuku 视频 → 系统录屏/截图 → 盲操）/ 系统录屏 /
+     Shizuku 视频 / Shizuku 截图 / 盲操模式
    - 画面获取失败时自动切换盲操兜底（默认开启）
    - 取景：竖屏视口 / 整屏缩放（留黑边）
-   - 黑白：直接阈值 / Atkinson 抖动
-   - 刷新率上限：1 / 2 / 3 / 5 fps
-   - 注入方式：自动 / 无障碍 / Shizuku / Root
+   - 黑白处理：直接阈值 / Atkinson 抖动（仅黑白模式）
+   - 注入方式：自动（优先 Shizuku）/ 无障碍 / Shizuku
+   - 没有手动帧率上限：内部始终争取最快帧率，发送端按“最新帧”丢弃旧帧。
+   - 彩色画面自动启用：仅当画面来源是 **Shizuku 视频** 且 PBW 为 v1.4.0+。
    注：切换“画面来源”后需要停止并重新开始镜像才生效；界面语言跟随系统语言
    （中文系统显示中文，其他语言显示英文）。
 8. 保持常亮：首次使用先点状态卡下面的
@@ -344,19 +349,22 @@ pebble install --adb <设备序列号> ScreenMirror-vX.Y.Z.pbw
 
 ## 6. 传输与性能
 
-- 画面：1-bit、200×228，LSB-first 位序；8×8 tile，每 tile 8 字节。
+- 画面：200×228。黑白模式为 1-bit 像素 + 8×8 tile（每 tile 8 字节）；彩色模式
+  额外用 16×16 色块，每个色块一对 GColor8（前景/背景），细节仍由 1-bit mask 决定。
 - 手机端只发送变化的 tile；静态页面通常每帧仅 0–5 个 tile。变化超过 60% 或
   切换视口/模式时才发送关键帧（725 tile ≈ 7.25KB）。
-- 传输层（v1.3.0）：新 PBW + 官方 App 2.1+ 时走 PebbleKit2，官方 App 为每个请求
-  开协程，手机端最多 3 帧在途；实测滚动时 **5–9 fps**、单条 ACK 约 35–40 ms。
+- 传输层：新 PBW + 官方 App 2.1+ 时走 PebbleKit2，官方 App 为每个请求开协程，
+  手机端最多 3 帧在途；实测滚动时 **8–15 fps**、单条 ACK 约 35–75 ms。
   旧 PBW 走 Legacy 广播，一条消息等一个 ACK，约 1–2 fps。
+- 彩色更新是独立的 `KIND_COLOR` 消息，只在色块颜色变化时发送（每块 4 字节）；
+  16×16 的色块分辨率是刻意降低的：优先保证帧率，文字/图标仍由 1-bit 细节提供。
 - 1-bit 阈值带 **±6 灰度滞回**，用于抑制 H.264 有损压缩在文字边缘产生的
   “假变化”；否则静态画面也会每帧刷新大量 tile。
-- 帧率上限可在设置中选 1/2/3/5/8/10/15 fps；超过链路能力时按最新帧丢弃（latest-wins），
-  不会排队堆积。
+- 没有手动帧率上限：采集端内部按 30 fps 目标、发送端按最新帧丢弃（latest-wins），
+  不会排队堆积；实际帧率由 BLE 带宽决定。
 - 首次连接/切换视口会有一次整帧传输。
-- 手表端有 5.8KB staging + 5.8KB display 两块 1-bit 位图，内存占用约 12KB；
-  emery 可用 128KB，余量充足。
+- 手表端黑白模式有两块 1-bit 位图（约 12KB）；彩色模式额外分配 200×228 8-bit
+  GBitmap（约 45KB）和 1-bit mask（约 6KB），emery 内存足够。
 - 触摸轨迹不逐点实时发送：手表在本地记录折线，松手时用一条 `PATH`
   消息发送（最多 256 点、约 1KB），避免每个 MOVE 都占一条 AppMessage。
   回放形状与手表轨迹一致，但注入时机是松手后，不是实时指针。
@@ -395,7 +403,7 @@ pebble install --adb <设备序列号> ScreenMirror-vX.Y.Z.pbw
 `time() * 1000 + time_ms()` 合成单调毫秒；回放时长就是手表上真实的按下/抬起
 时长，快画快放、慢画慢放。
 
-Shizuku（含 Shevery）和 Root 模式原先还有一个独立问题：路径是逐点调用
+Shizuku（含 Shevery）模式原先还有一个独立问题：路径是逐点调用
 `input motionevent`，每个点要启动一个 `app_process`（约 20ms），所以即使
 duration 正确，整条轨迹仍会被拉长。现在改用 `PathInjectorMain`：通过一个
 `app_process` 进程调用 `InputManagerGlobal.injectInputEvent`，按真实时间
@@ -413,7 +421,7 @@ duration 正确，整条轨迹仍会被拉长。现在改用 `PathInjectorMain`�
 ### 有画面但点按没反应
 
 - 手机端状态卡里“操作注入”显示什么？
-  - “自动（不可用…）”：开启无障碍，或授权 Shizuku / Root。
+  - “自动（不可用…）”：授权 Shizuku，或开启无障碍服务。
   - “无障碍（未开启）”：到系统设置里启用本应用的无障碍服务。
   - “Shizuku（未授权）”：点“授权 Shizuku”，在 Shizuku 弹窗里允许。
 - 某些安全窗口（银行、DRM 视频）会阻止 MediaProjection 或注入，这是系统限制。
@@ -451,7 +459,7 @@ Android 14+ 代码已请求整个屏幕；如果某些 OEM 弹窗仍默认“单
   - 手表按键仍然可用：Select 主页、双击 Select 最近任务、返回键 Android 返回；
   - 适合接电话、控制音乐、滑动解锁、简单确认等“看不到画面也能操作”的场景。
 - 也可以直接在“画面来源”里选 **盲操模式** 手动使用，作为兜底。
-- 盲操模式只需要触摸注入（无障碍 / Shizuku / Root 任一），不需要截图能力。
+- 盲操模式只需要触摸注入（Shizuku 或无障碍），不需要截图能力。
 - 注意：盲操时看不到手机屏幕内容，操作是按比例盲点的，请先在手机上摆好界面
   （例如把要点的按钮放在大致位置），或用明显的大按钮/手势操作。
 
@@ -469,13 +477,6 @@ Android 14+ 代码已请求整个屏幕；如果某些 OEM 弹窗仍默认“单
 - 手机使用深色模式时，深色背景会被压成黑色；这是 1-bit 屏幕的固有限制，
   可切到浅色主题或使用“直接阈值”。
 - 200px 宽的物理限制决定了小字不可能完全清楚；竖屏视口 + 上/下键平移看局部。
-
-### Root 模式不可用
-
-- Magisk / KernelSU / SukiSU 需要在管理器里给本应用授权，并确保 `su` 对应用
-  可见（有的版本叫 “su 兼容模式” / “Mount namespace”）。
-- 如果 `adb shell` 里都找不到 `su`，本应用的 Root 模式也不会可用；请直接用
-  无障碍服务或安装 Shizuku。当前测试机（OnePlus + SukiSU）就是这种情况。
 
 ### 镜像时手机还是自动息屏
 
@@ -506,13 +507,22 @@ Android 的隐私策略会在锁屏/灭屏时停止 MediaProjection（一加/Col
 
 ### 画面很卡 / 更新很慢
 
-- 确认 APK 和 PBW 都是 v1.3.0+，且官方 App 是 2.1+；旧 PBW 会回退到 Legacy
-  广播，只有约 1–2 fps。
-- 在“刷新率上限”里选 8/10/15 fps；静态画面只在内容变化时发送，调高上限不会
-  增加空闲流量。
-- 用“直接阈值”而不是 Atkinson，文字更清晰、差分更稳定。
+- 确认 APK 和 PBW 都是 v1.4.0+，且官方 App 是 2.1+；旧 PBW 会回退到 Legacy
+  广播/黑白模式，只有约 1–2 fps。
+- 画面来源优先选“自动”或“Shizuku 视频”；系统录屏失败时也会自动回退。
+- 用“直接阈值”而不是 Atkinson（黑白模式），文字更清晰、差分更稳定。
+- 彩色模式下 16×16 色块是特意降低的清晰度，以换取与黑白相近的帧率。
 - 避免播放视频；这是蓝牙 AppMessage 的物理限制。
 - 新协议下平移只发送变化的 tile，不再每次触发整帧关键帧。
+
+### 彩色画面不显示 / 只有黑白
+
+- 彩色只在 **画面来源 = Shizuku 视频** 且 **PBW 为 v1.4.0+** 时启用；
+  Shizuku 截图、系统录屏、盲操都保持黑白（减少带宽/兼容旧 PBW）。
+- 旧 PBW（v1.3.x 及更早）不支持协议 v2，自动保持黑白；升级 PBW 即可。
+- 彩色画面由 16×16 色块 + 1-bit 细节组成，细看会有色块感；这是为了不明显降低帧率。
+- 如果彩色下明显掉帧，确认没有同时运行其他占用 BLE 的应用，或换回黑白（改用
+  Shizuku 截图/系统录屏）。
 
 ### 构建 watchapp 报 `FileNotFoundError: .../venv/bin/python`
 
@@ -532,8 +542,7 @@ AGP、AndroidX、Material、Shizuku 等依赖。
 - Legacy PebbleKit 广播是本机隐式广播，理论上其他应用可以伪造 `RECEIVE` 广播
   注入触摸；这是旧 PebbleKit 协议本身的限制。请只安装可信应用。
 - 无障碍服务只执行手势/全局操作，不读取窗口内容。
-- Shizuku / Root 会给予本应用 shell 级注入能力；不使用时请选择“无障碍”模式或
-  撤销授权。
+- Shizuku 会给予本应用 shell 级注入能力；不使用时请选择“无障碍”模式或撤销授权。
 - 录屏内容可能包含密码、验证码等敏感信息，镜像时请注意周围环境。
 
 ---
@@ -547,11 +556,22 @@ AGP、AndroidX、Material、Shizuku 等依赖。
   配置/滚动条、按键平移；
 - Android 工程使用 Gradle 8.11.1 / AGP 8.9.1 / JDK 17 构建成功，
   产物 `android-app/app/build/outputs/apk/debug/app-debug.apk`；
-- Android 单元测试 23 项全部通过（帧编码/位序、滞回去噪、tile 分块与
-  `KEY_TILE_START` 语义、视口映射、触摸分类、Legacy JSON 编解码），
+- Android 单元测试 25 项全部通过（帧编码/位序、滞回去噪、tile 分块与
+  `KEY_TILE_START` 语义、彩色块协议、视口映射、触摸分类、Legacy JSON 编解码），
   `:app:lintDebug` 通过。
 - v1.2.0：中英文界面、Shizuku 截图画面来源、盲操兜底已在开发机上编译、
   单元测试与 lint 全部通过（详见 [`docs/CHANGELOG.md`](docs/CHANGELOG.md)）。
+
+v1.4.0 改动（本地构建，未上传）：
+
+- 删除 Root 注入及其检测/授权代码，只保留 Shizuku 与无障碍；注入“自动”优先
+  Shizuku，不可用时回退无障碍；
+- 新增彩色画面：仅 Shizuku 视频 + PBW v1.4.0（协议 v2），16×16 色块 + 1-bit
+  细节；实测彩色滚动 9.8–13 fps，与同场景黑白 9.6–15 fps 基本持平；
+- 删除手机端底部“使用说明”卡片、“测试点击屏幕中心”按钮、
+  “刷新率上限”设置；
+- 真机验证：状态卡显示“操作注入：自动（Shizuku）”、
+  “画面来源：Shizuku 视频（彩色）”；手表截图确认彩色显示正常。
 
 v1.3.0 真机联调（OnePlus PKX110 / Android 16 / Pebble Time 2）：
 
@@ -580,15 +600,13 @@ v1.2.0 真机联调（OnePlus PKX110 / Android 16，详见 CHANGELOG 的“真�
 
 尚未自动化验证：
 
-- **Shizuku 截图运行中失败 → 盲操**：测试机上 Shizuku 以 Root 运行，
+- **Shizuku 视频运行中失败 → 截图 → 盲操**：测试机上 Shizuku 以 Root 运行，
   `adb shell` 无法强杀其 root 子进程，未能主动制造该故障；该路径与已验证的
   回退分支共用同一套 `MirrorService.handleSourceFailure()` 逻辑。
 - 手表 **物理触摸屏/按键** 的实际手感、画圈/S 形路径（发送代码已通，
   但需要人在手表上画；手机端路径注入已用合成消息验证）；
 - Shizuku（Shevery）已验证：32 点/1200ms 合成路径经 `app_process` helper
-  返回 `path-ok`，命令总耗时 1480ms；Root 模式复用同一个 helper，路径注入
-  逻辑相同，但这台机器的 `adb shell` 里没有 `su`，Root 分支未单独自动化验证。
-  SukiSU/KernelSU 用户需要在管理器里授权本应用。
+  返回 `path-ok`，命令总耗时 1480ms。Root 注入已从应用中移除，不再提供该模式。
 - 长时间稳定性、不同厂商 ROM 的后台限制；建议首次使用时观察 5–10 分钟。
 - 个别 OEM 桌面页（尤其带 3D/玻璃图标的页面）可能被厂商当成安全图层，
   MediaProjection 只能抓到黑块；设置、普通应用和应用抽屉正常。实际使用前
@@ -622,6 +640,10 @@ v1.3.0 真机画面（Shizuku 视频采集 + PebbleKit2 并发传输，`pebble s
 
 ![v1.3.0 真机镜像](docs/images/watch-real-v1.3.0.png)
 
+v1.4.0 彩色画面（Shizuku 视频 + 16×16 色块，黑白细节仍保留）：
+
+![v1.4.0 彩色真机画面](docs/images/watch-color-v1.4.0.png)
+
 路径回放验证（合成 32 点圆，手机录屏里可见系统记录的轨迹）：
 
 ![路径回放](docs/images/watch-path-test.png)
@@ -633,7 +655,7 @@ v1.3.0 真机画面（Shizuku 视频采集 + PebbleKit2 并发传输，`pebble s
 仓库包含两个 GitHub Actions：
 
 - `.github/workflows/build.yml`：push 到 `main` / PR / 手动触发时，
-  构建 watchapp PBW 和 Android debug APK，运行 23 项单测与 lint，上传 artifacts；
+  构建 watchapp PBW 和 Android debug APK，运行 25 项单测与 lint，上传 artifacts；
 - `.github/workflows/release.yml`：推送 `v*` tag 时，重新按 tag 版本构建，
   自动创建 GitHub Release，并附上 APK、PBW 和 `SHA256SUMS.txt`。
 

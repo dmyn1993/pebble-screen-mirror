@@ -211,7 +211,7 @@ public final class MirrorService extends Service {
         ScreenCapture source = new ScreenCapture(this, created,
                 callback(CaptureSource.KIND_MEDIA_PROJECTION),
                 controller.getWatchWidth(), controller.getWatchHeight(),
-                settings.getMode(), settings.getFps());
+                settings.getMode(), CaptureSource.TARGET_FPS);
         startSource(source, CaptureSource.KIND_MEDIA_PROJECTION, null);
     }
 
@@ -226,7 +226,7 @@ public final class MirrorService extends Service {
         ShizukuVideoCapture source = new ShizukuVideoCapture(this,
                 callback(CaptureSource.KIND_SHIZUKU_VIDEO),
                 controller.getWatchWidth(), controller.getWatchHeight(),
-                settings.getMode(), settings.getFps());
+                settings.getMode(), CaptureSource.TARGET_FPS);
         startSource(source, CaptureSource.KIND_SHIZUKU_VIDEO, note);
     }
 
@@ -241,7 +241,7 @@ public final class MirrorService extends Service {
         ShizukuScreenCapture source = new ShizukuScreenCapture(this,
                 callback(CaptureSource.KIND_SHIZUKU),
                 controller.getWatchWidth(), controller.getWatchHeight(),
-                settings.getMode(), settings.getFps());
+                settings.getMode(), CaptureSource.TARGET_FPS);
         startSource(source, CaptureSource.KIND_SHIZUKU, note);
     }
 
@@ -251,7 +251,7 @@ public final class MirrorService extends Service {
         BlindCapture source = new BlindCapture(this,
                 callback(CaptureSource.KIND_BLIND),
                 controller.getWatchWidth(), controller.getWatchHeight(),
-                settings.getMode(), settings.getFps());
+                settings.getMode(), CaptureSource.TARGET_FPS);
         startSource(source, CaptureSource.KIND_BLIND, note);
     }
 

@@ -151,6 +151,12 @@ public final class LegacyPebbleLink implements WatchLink {
                           WatchLink.FrameCallback callback) {
         List<Map<Integer, WatchValue>> messages =
                 WatchProtocol.frameMessages(frame, maxInboxBytes);
+        if (!messages.isEmpty()) {
+            Map<Integer, WatchValue> colors = WatchProtocol.colorUpdates(frame);
+            if (colors != null) {
+                messages.add(0, colors);
+            }
+        }
         if (messages.isEmpty()) {
             if (callback != null) {
                 callback.onResult(true);

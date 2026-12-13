@@ -132,7 +132,7 @@ stride 写入，而不是假设 `WIDTH/8`。
   这样 BLE/帧传输再忙，也不会把快速点按误判成长按。
 - `TOUCH_UP` 带 `DURATION`，手机优先用它，而不是用两条消息的到达时间差。
 - 手机端把 down/move/up 归类为 tap / long-press / swipe，然后用无障碍、
-  Shizuku 或 root 注入。
+  Shizuku 或无障碍注入。
 
 ## 6. Legacy PebbleKit JSON
 
@@ -183,19 +183,15 @@ stride 写入，而不是假设 `WIDTH/8`。
 
 ## 8. 版本兼容
 
-- **PBW 1.3.0+**：声明 `companionApp`，官方 App 走 PebbleKit2；APK 1.3.0+ 同时
-  支持 PebbleKit2 与 Legacy。
-- **PBW < 1.3.0**：官方 App 走 Legacy 广播；APK 1.3.0+ 自动回退，功能可用但帧率
-  约 1–2 fps。
-- **APK < 1.3.0 + PBW 1.3.0**：官方 App 不再向旧 APK 转发 Legacy 广播，必须同时
-  升级 APK。
-- 协议 v1（本文档）：tile 格式、key 编号、HELLO/CONFIG/FRAME 结构在 v1.3.0
-  保持不变；仅修正 `KEY_TILE_START` 语义（见 §3）。
+- **PBW 1.4.0+**：HELLO 中 `PROTO_VERSION=2`，支持彩色块消息（`KIND_COLOR`）；
+  官方 App 走 PebbleKit2。
+- **PBW 1.3.0**：`PROTO_VERSION=1`，只有 1-bit 画面；APK 1.4.0+ 自动使用黑白模式。
+- **PBW < 1.3.0**：官方 App 走 Legacy 广播；APK 1.4.0+ 自动回退，功能可用但帧率低。
+- **APK < 1.3.0 + PBW 1.4.0**：官方 App 不再向旧 APK 转发 Legacy 广播，必须同时升级 APK。
+- 协议 v1 的 tile/key 编号在 v2 中保持不变；v2 只新增 `KIND_COLOR` 和
+  `CONFIG_FLAG_COLOR`，旧 PBW 会忽略这些消息/标志。
 
-
-`VERSION=1`。如果以后修改 key/位序，必须同时更新 C 端和 Java 端，并提升版本。
-
-## 9. 传输层（v1.3.0）
+## 9. 传输层（v1.3.0+）
 
 同一套 AppMessage 字典有两种手机→手表传输：
 
@@ -209,3 +205,25 @@ stride 写入，而不是假设 `WIDTH/8`。
    时自动使用。
 
 两者发送的 AppMessage 内容完全相同，watchapp 不需要区分。
+
+## 10. 彩色块协议（协议 v2，仅 Shizuku 视频）
+
+- 手表 HELLO 的 `KEY_VERSION=2` 表示支持彩色块。
+- 手机 CONFIG 的 `KEY_FLAGS` bit1 = 彩色模式；bit0 仍是 mirroring。
+- 新增 `KIND_COLOR=18` 消息，`KEY_DATA` 为若干 4 字节条目：
+
+  ```
+  uint16 blockIndex (LE)
+  uint8  fg  (GColor8)
+  uint8  bg  (GColor8)
+  ```
+
+- 色块固定 16×16 像素；`blockIndex = (y/16)*blocksX + (x/16)`，
+  `blocksX = ceil(width/16)`、`blocksY = ceil(height/16)`。
+- 色块消息在对应帧的 tile 消息**之前**发送；手表保存色块表，并用
+  `GColor8(bit?fg:bg)` 把 1-bit mask 渲染为 200×228 8-bit 彩色位图。
+- 帧消息格式不变（`TILE_RECORD_BYTES=10`），因此彩色模式不增加 tile 带宽；
+  只有颜色变化时才额外发色块消息（最多约 780 字节/次）。
+- GColor8 打包：`0b11_RR_GG_BB`（两位 alpha + 每通道两位），由手机端按
+  `GColorFromRGB` 的 `>>6` 规则量化。
+

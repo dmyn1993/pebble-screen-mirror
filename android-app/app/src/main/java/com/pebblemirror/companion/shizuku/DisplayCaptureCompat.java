@@ -16,7 +16,7 @@ import java.lang.reflect.Method;
  * <p>This is a trimmed, self-contained adaptation of the display wrappers from
  * <a href="https://github.com/Genymobile/scrcpy">scrcpy</a> (Apache License 2.0),
  * see {@code docs/THIRD_PARTY_NOTICES.md}. It runs inside an {@code app_process}
- * process started as shell/root (through Shizuku), where hidden APIs can be
+ * process started as shell (through Shizuku), where hidden APIs can be
  * used without the normal app-process restrictions.</p>
  */
 final class DisplayCaptureCompat {

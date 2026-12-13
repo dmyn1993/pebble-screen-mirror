@@ -10,24 +10,23 @@ public final class InjectorFactory {
     private InjectorFactory() {
     }
 
+    /**
+     * AUTO prefers Shizuku (shell-level, supports app_process path injection)
+     * and only degrades to accessibility when Shizuku is not available.
+     */
     public static GestureInjector create(int mode) {
         switch (mode) {
             case MirrorSettings.INJECTOR_ACCESSIBILITY:
                 return new AccessibilityInjector();
             case MirrorSettings.INJECTOR_SHIZUKU:
-                return new ShellInjector(ShellInjector.Mode.SHIZUKU);
-            case MirrorSettings.INJECTOR_ROOT:
-                return new ShellInjector(ShellInjector.Mode.ROOT);
+                return new ShizukuInjector();
             case MirrorSettings.INJECTOR_AUTO:
             default:
+                if (ShizukuCompat.isAvailable()) {
+                    return new ShizukuInjector();
+                }
                 if (AccessibilityInjector.isServiceAvailable()) {
                     return new AccessibilityInjector();
-                }
-                if (ShizukuCompat.isAvailable()) {
-                    return new ShellInjector(ShellInjector.Mode.SHIZUKU);
-                }
-                if (ShellInjector.isRootAvailable()) {
-                    return new ShellInjector(ShellInjector.Mode.ROOT);
                 }
                 return new NoopInjector();
         }
@@ -47,23 +46,13 @@ public final class InjectorFactory {
                 return context.getString(ShizukuCompat.hasPermission()
                         ? R.string.injector_desc_shizuku_granted
                         : R.string.injector_desc_shizuku_denied);
-            case MirrorSettings.INJECTOR_ROOT:
-                if (ShellInjector.isRootCheckPending()) {
-                    return context.getString(R.string.injector_desc_root_checking);
-                }
-                return context.getString(ShellInjector.isRootAvailable()
-                        ? R.string.injector_desc_root_available
-                        : R.string.injector_desc_root_unavailable);
             case MirrorSettings.INJECTOR_AUTO:
             default:
-                if (AccessibilityInjector.isServiceAvailable()) {
-                    return context.getString(R.string.injector_desc_auto_accessibility);
-                }
                 if (ShizukuCompat.isAvailable()) {
                     return context.getString(R.string.injector_desc_auto_shizuku);
                 }
-                if (ShellInjector.isRootAvailable()) {
-                    return context.getString(R.string.injector_desc_auto_root);
+                if (AccessibilityInjector.isServiceAvailable()) {
+                    return context.getString(R.string.injector_desc_auto_accessibility);
                 }
                 return context.getString(R.string.injector_desc_auto_none);
         }
