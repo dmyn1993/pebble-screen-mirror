@@ -3,6 +3,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "tinflate.h"
+
 // ---------------------------------------------------------------------------
 // Wire protocol (AppMessage keys are numeric on purpose: the Android companion
 // and the watch app are versioned together, so no generated message_keys header
@@ -29,6 +31,7 @@ enum {
   MK_MAX_INBOX = 17,
   MK_DURATION = 18,
   MK_POINT_COUNT = 19,
+  MK_PALETTE = 20,
 };
 
 enum {
@@ -49,13 +52,19 @@ enum {
 enum {
   FRAME_FINAL = 1 << 0,
   FRAME_KEYFRAME = 1 << 1,
+  // Protocol v5: colour payload is one raw-deflate stream of fixed
+  // (uint16 index + 32 packed bytes) records, used when it fits in one message.
+  FRAME_DEFLATE = 1 << 2,
 };
 
 enum {
   CONFIG_FLAG_MIRRORING = 1 << 0,
   CONFIG_FLAG_COLOR = 1 << 1,
-  // HELLO flag: this watchapp allocated the 8-bit colour bitmap successfully.
-  HELLO_FLAG_COLOR = 1 << 1,
+  // HELLO flag (protocol v3+): 16-colour 4-bit palette format supported.
+  // Protocol v4 additionally RLE-compresses colour tile records. Bit 1 was
+  // the old v2 6-colour format; new watchapps do not set it, so old APKs stay
+  // mono with this PBW instead of misparsing colour tiles.
+  HELLO_FLAG_COLOR_4BIT = 1 << 2,
 };
 
 enum {
@@ -77,13 +86,17 @@ enum {
   MODE_FIT = 1,
 };
 
-#define PROTO_VERSION 2
+#define PROTO_VERSION 5
 #define TILE_BYTES 8
 #define TILE_RECORD_BYTES 10
-#define COLOR_TILE_DATA_BYTES 30
-#define COLOR_TILE_RECORD_BYTES 32
+#define COLOR_TILE_DATA_BYTES 32
+// Raw encoded tile record size before protocol v4 RLE (see handle_frame).
+#define COLOR_TILE_RECORD_BYTES 34
 #define PAN_STEP 24
 #define CONNECTION_TIMEOUT_MS 9000
+// If a frame stays open this long without another chunk, assume the final
+// chunk was lost and request a fresh keyframe (prevents partial/raw residue).
+#define FRAME_STALL_TIMEOUT_MS 800
 
 // ---------------------------------------------------------------------------
 // State
@@ -94,14 +107,20 @@ static Layer *s_canvas;
 
 static GBitmap *s_display;
 static GBitmap *s_staging;
-// Colour mode (protocol v2): a 200x228 GBitmapFormat8Bit display bitmap.
-// Colour tile records carry a 4-color palette and 2-bit indices per pixel, so
-// no separate mask bitmap is needed.
+// Colour mode (protocol v4): a 200x228 GBitmapFormat8Bit display bitmap.
+// Colour tile records carry RLE-compressed 4-bit palette indices (two pixels
+// per byte, high nibble first); the 16-colour frame palette arrives in
+// MK_PALETTE and is expanded to GColor8 pixels when a tile is applied.
 static GBitmap *s_color_display;
 static int s_color_width;
 static int s_color_height;
 static bool s_color_mode;
 static bool s_color_ready;
+static uint8_t s_color_palette[16];
+// One-message deflate colour frames inflate here. Keyframes have 725 tiles;
+// 725 * 34 bytes = 24,650 bytes (the emery app has 128 KB of RAM).
+#define MAX_COLOR_FRAME_TILES 725
+static uint8_t s_raw_frame[MAX_COLOR_FRAME_TILES * COLOR_TILE_RECORD_BYTES];
 static int s_width;
 static int s_height;
 static int s_stride;
@@ -118,6 +137,10 @@ static int s_mode;
 static uint16_t s_frame_id;
 static uint16_t s_last_frame_id;
 static bool s_frame_open;
+static bool s_frame_keyframe;
+// Expected KEY_TILE_START of the next chunk in the open frame.
+static int s_frame_expected_start;
+static AppTimer *s_frame_stall_timer;
 static uint32_t s_last_rx_ms;
 static char s_status_text[80];
 
@@ -285,6 +308,8 @@ static bool ensure_bitmaps(int width, int height) {
   s_tiles_y = (height + TILE_BYTES - 1) / TILE_BYTES;
   s_have_frame = false;
   s_frame_open = false;
+  s_frame_keyframe = false;
+  s_frame_expected_start = 0;
   s_view_off = 0;
   s_frame_id = 0;
   s_last_frame_id = 0;
@@ -321,8 +346,6 @@ static void apply_color_tile(uint16_t index, const uint8_t *payload) {
   int ty = index / s_tiles_x;
   int stride = gbitmap_get_bytes_per_row(s_color_display);
   uint8_t *base = gbitmap_get_data(s_color_display);
-  const uint8_t *palette = payload;
-  const uint8_t *indices = payload + 6;
   for (int row = 0; row < TILE_BYTES; row++) {
     int y = ty * TILE_BYTES + row;
     if (y >= s_height) {
@@ -335,15 +358,9 @@ static void apply_color_tile(uint16_t index, const uint8_t *payload) {
         break;
       }
       int pixel = row * TILE_BYTES + col;
-      int bit = pixel * 3;
-      int byteIndex = bit >> 3;
-      int shift = bit & 7;
-      int value = indices[byteIndex];
-      if (shift > 5) {
-        value |= indices[byteIndex + 1] << 8;
-      }
-      int colorIndex = (value >> shift) & 0x07;
-      base[rowOffset + x] = palette[colorIndex];
+      uint8_t packed = payload[pixel >> 1];
+      int colorIndex = (pixel & 1) ? (packed & 0x0F) : (packed >> 4);
+      base[rowOffset + x] = s_color_palette[colorIndex & 0x0F];
     }
   }
 }
@@ -351,6 +368,8 @@ static void apply_color_tile(uint16_t index, const uint8_t *payload) {
 static void begin_frame(uint16_t frame_id, bool keyframe) {
   s_frame_id = frame_id;
   s_frame_open = true;
+  s_frame_keyframe = keyframe;
+  s_frame_expected_start = 0;
 
   if (s_color_mode) {
     // Colour frames write pixels directly into the 8-bit display bitmap; no
@@ -382,7 +401,7 @@ static void send_hello(void) {
   dict_write_uint16(iter, MK_HEIGHT, (uint16_t)s_height);
   dict_write_uint16(iter, MK_VERSION, PROTO_VERSION);
   dict_write_uint32(iter, MK_MAX_INBOX, app_message_inbox_size_maximum());
-  dict_write_uint8(iter, MK_FLAGS, s_color_ready ? HELLO_FLAG_COLOR : 0);
+  dict_write_uint8(iter, MK_FLAGS, s_color_ready ? HELLO_FLAG_COLOR_4BIT : 0);
 
   if (app_message_outbox_send() != APP_MSG_OK) {
     APP_LOG(APP_LOG_LEVEL_WARNING, "HELLO send failed");
@@ -523,6 +542,34 @@ static void request_keyframe(void) {
   app_message_outbox_send();
 }
 
+static void frame_stall_callback(void *data) {
+  s_frame_stall_timer = NULL;
+  if (s_frame_open) {
+    APP_LOG(APP_LOG_LEVEL_WARNING,
+            "Frame %u stalled (missing final chunk); requesting keyframe",
+            s_frame_id);
+    s_frame_open = false;
+    s_frame_keyframe = false;
+    s_frame_expected_start = 0;
+    request_keyframe();
+  }
+}
+
+static void cancel_frame_stall_timer(void) {
+  if (s_frame_stall_timer) {
+    app_timer_cancel(s_frame_stall_timer);
+    s_frame_stall_timer = NULL;
+  }
+}
+
+// Re-armed on every chunk, so an in-progress multi-chunk frame is fine; only a
+// genuinely stalled frame triggers recovery.
+static void arm_frame_stall_timer(void) {
+  cancel_frame_stall_timer();
+  s_frame_stall_timer =
+      app_timer_register(FRAME_STALL_TIMEOUT_MS, frame_stall_callback, NULL);
+}
+
 static void touch_retry_callback(void *data) {
   s_touch_retry_timer = NULL;
   if (s_pending_touch) {
@@ -542,8 +589,11 @@ static void touch_retry_callback(void *data) {
 static void reset_to_splash(void) {
   s_have_frame = false;
   s_frame_open = false;
+  s_frame_keyframe = false;
+  s_frame_expected_start = 0;
   s_frame_id = 0;
   s_last_frame_id = 0;
+  cancel_frame_stall_timer();
   s_view_off = 0;
   s_touch_active = false;
   s_pending_touch = false;
@@ -585,6 +635,9 @@ static void handle_config(DictionaryIterator *iter) {
     ensure_color_bitmap(s_width, s_height);
     s_color_mode = s_color_ready
         && s_color_width == s_width && s_color_height == s_height;
+    if (s_color_mode) {
+      memset(s_color_palette, 0xc0, sizeof(s_color_palette));
+    }
   } else {
     s_color_mode = false;
   }
@@ -597,8 +650,11 @@ static void handle_config(DictionaryIterator *iter) {
 
   // A config starts a new stream. The phone always follows it with a keyframe.
   s_frame_open = false;
+  s_frame_keyframe = false;
+  s_frame_expected_start = 0;
   s_frame_id = 0;
   s_last_frame_id = 0;
+  cancel_frame_stall_timer();
 
   Tuple *text = dict_find(iter, MK_TEXT);
   copy_status_text(text ? text->value->cstring : NULL);
@@ -638,6 +694,38 @@ static void handle_status(DictionaryIterator *iter) {
   }
 }
 
+// Run-length decoder for colour tile payloads (protocol v4). Each tile
+// decodes to exactly COLOR_TILE_DATA_BYTES packed 4-bit pixel bytes; mirrors
+// ColorTileRle.java on the phone. Returns consumed bytes or -1 on bad input.
+static int rle_decode_color_tile(const uint8_t *src, int len, uint8_t *out) {
+  int p = 0;
+  int o = 0;
+  while (o < COLOR_TILE_DATA_BYTES) {
+    if (p >= len) {
+      return -1;
+    }
+    uint8_t control = src[p++];
+    if (control & 0x80) {
+      int n = (control & 0x7F) + 1;
+      if (p >= len || o + n > COLOR_TILE_DATA_BYTES) {
+        return -1;
+      }
+      uint8_t value = src[p++];
+      memset(out + o, value, (size_t)n);
+      o += n;
+    } else {
+      int n = control + 1;
+      if (p + n > len || o + n > COLOR_TILE_DATA_BYTES) {
+        return -1;
+      }
+      memcpy(out + o, src + p, (size_t)n);
+      p += n;
+      o += n;
+    }
+  }
+  return p;
+}
+
 static void handle_frame(DictionaryIterator *iter) {
   if (!s_display || !s_staging) {
     return;
@@ -653,42 +741,195 @@ static void handle_frame(DictionaryIterator *iter) {
       || data->type != TUPLE_BYTE_ARRAY) {
     return;
   }
-  int recordBytes = s_color_mode ? COLOR_TILE_RECORD_BYTES : TILE_RECORD_BYTES;
-  if (data->length < (uint32_t)(count * recordBytes)) {
+  if (!s_color_mode && data->length < (uint32_t)(count * TILE_RECORD_BYTES)) {
     APP_LOG(APP_LOG_LEVEL_WARNING, "Short frame payload: %d bytes for %d tiles",
             (int)data->length, count);
+    s_frame_open = false;
+    cancel_frame_stall_timer();
+    request_keyframe();
     return;
   }
 
   uint16_t frame = (uint16_t)frame_id;
+  bool is_keyframe = (flags & FRAME_KEYFRAME) != 0;
   s_connected = true;
   s_last_rx_ms = now_ms();
-  if (frame != s_frame_id || !s_frame_open) {
-    if (start != 0) {
-      // The first chunk of this frame was lost; applying the rest would leave
-      // stale tiles on screen. Ask the phone for a fresh keyframe.
+  arm_frame_stall_timer();
+
+  // Frame ordering / base validation. Every delta is diffed against the
+  // immediately preceding frame, so a delta may only be applied when it is
+  // exactly lastCompleted+1 and no other frame is open. Anything else would
+  // leave stale tiles from an older video frame on screen; reject it and ask
+  // for a self-contained keyframe instead. Keyframes rebuild all 725 tiles and
+  // are safe to accept even across a gap.
+  if (s_frame_open && frame == s_frame_id) {
+    // Continuation chunk of the current frame.
+  } else if (s_frame_open && (int16_t)(frame - s_frame_id) < 0) {
+    // Stale chunk of an older, already abandoned frame.
+    APP_LOG(APP_LOG_LEVEL_DEBUG, "Drop stale frame chunk %u (open %u)",
+            frame, s_frame_id);
+    return;
+  } else if (s_frame_open) {
+    // A newer frame arrived before the current one finished.
+    if (is_keyframe && start == 0) {
+      APP_LOG(APP_LOG_LEVEL_WARNING,
+              "Frame %u interrupted by keyframe %u", s_frame_id, frame);
+      begin_frame(frame, true);
+    } else {
+      APP_LOG(APP_LOG_LEVEL_WARNING,
+              "Frame %u arrived while %u open; requesting keyframe",
+              frame, s_frame_id);
       request_keyframe();
       return;
     }
+  } else {
     if (s_last_frame_id != 0 && (int16_t)(frame - s_last_frame_id) <= 0) {
+      // Duplicate or older completed frame (e.g. reordered pipeline).
       return;
     }
-    begin_frame(frame, (flags & FRAME_KEYFRAME) != 0);
+    if (start != 0) {
+      // First chunk of this frame was lost.
+      APP_LOG(APP_LOG_LEVEL_WARNING, "Lost first chunk of frame %u", frame);
+      request_keyframe();
+      return;
+    }
+    if (!is_keyframe
+        && (s_last_frame_id == 0
+            || frame != (uint16_t)(s_last_frame_id + 1))) {
+      // Delta on an unknown/wrong base: never apply it.
+      APP_LOG(APP_LOG_LEVEL_WARNING,
+              "Unexpected delta frame %u (last %u); requesting keyframe",
+              frame, s_last_frame_id);
+      request_keyframe();
+      return;
+    }
+    begin_frame(frame, is_keyframe);
+  }
+
+  if (start != s_frame_expected_start) {
+    // A chunk in the middle of this frame was lost or reordered. Applying the
+    // rest would leave holes; invalidate the frame and request a keyframe.
+    APP_LOG(APP_LOG_LEVEL_WARNING,
+            "Frame %u chunk offset mismatch: got %d expected %d",
+            frame, start, s_frame_expected_start);
+    s_frame_open = false;
+    s_frame_keyframe = false;
+    s_frame_expected_start = 0;
+    cancel_frame_stall_timer();
+    request_keyframe();
+    return;
+  }
+
+  // Only accepted messages may update the palette. Copying it before the
+  // ordering checks let a rejected/reordered frame overwrite the palette while
+  // a buffered RLE frame (applied at FINAL) was still being assembled.
+  if (s_color_mode) {
+    Tuple *palette = dict_find(iter, MK_PALETTE);
+    if (palette && palette->type == TUPLE_BYTE_ARRAY && palette->length >= 16) {
+      memcpy(s_color_palette, palette->value->data, 16);
+    }
   }
 
   const uint8_t *p = data->value->data;
-  for (int i = 0; i < count; i++) {
-    uint16_t index = (uint16_t)(p[0] | (p[1] << 8));
-    if (s_color_mode) {
-      apply_color_tile(index, p + 2);
-    } else {
-      apply_tile(index, p + 2);
+  const uint8_t *end = p + data->length;
+  if (s_color_mode && (flags & FRAME_DEFLATE)) {
+    // Whole compressed frame in one message: inflate then apply fixed records.
+    if (!(flags & FRAME_FINAL)) {
+      s_frame_open = false;
+      cancel_frame_stall_timer();
+      request_keyframe();
+      return;
     }
-    p += recordBytes;
+    unsigned int expected = (unsigned int)count * COLOR_TILE_RECORD_BYTES;
+    if (expected == 0 || expected > sizeof(s_raw_frame)) {
+      APP_LOG(APP_LOG_LEVEL_WARNING, "Bad deflate tile count %d", count);
+      s_frame_open = false;
+      cancel_frame_stall_timer();
+      request_keyframe();
+      return;
+    }
+    unsigned int rawLen = expected;
+    int result = tinflate_uncompress(s_raw_frame, &rawLen,
+                                     data->value->data, data->length);
+    if (result != TINF_OK || rawLen != expected) {
+      APP_LOG(APP_LOG_LEVEL_WARNING, "Deflate frame failed: %d (%u/%u)",
+              result, rawLen, expected);
+      s_frame_open = false;
+      cancel_frame_stall_timer();
+      request_keyframe();
+      return;
+    }
+  } else if (s_color_mode) {
+    // RLE fallback frames can span several AppMessages. Buffer the decoded
+    // fixed records in s_raw_frame instead of writing the display incrementally:
+    // the display is only touched at FINAL below, so a redraw triggered while a
+    // multi-chunk frame is in progress can never show a mix of old and new tiles
+    // (the "random blocks from the previous video frame" symptom).
+    if (start + count > MAX_COLOR_FRAME_TILES) {
+      APP_LOG(APP_LOG_LEVEL_WARNING, "RLE frame too large: start=%d count=%d",
+              start, count);
+      s_frame_open = false;
+      cancel_frame_stall_timer();
+      request_keyframe();
+      return;
+    }
+    uint8_t *dst = s_raw_frame + (size_t)start * COLOR_TILE_RECORD_BYTES;
+    for (int i = 0; i < count; i++) {
+      if (p + 2 > end) {
+        APP_LOG(APP_LOG_LEVEL_WARNING, "Truncated colour tile index");
+        s_frame_open = false;
+        cancel_frame_stall_timer();
+        request_keyframe();
+        return;
+      }
+      uint16_t index = (uint16_t)(p[0] | (p[1] << 8));
+      p += 2;
+      uint8_t tile[COLOR_TILE_DATA_BYTES];
+      int consumed = rle_decode_color_tile(p, (int)(end - p), tile);
+      if (consumed < 0) {
+        APP_LOG(APP_LOG_LEVEL_WARNING, "Bad RLE colour tile");
+        s_frame_open = false;
+        cancel_frame_stall_timer();
+        request_keyframe();
+        return;
+      }
+      p += consumed;
+      dst[0] = (uint8_t)(index & 0xff);
+      dst[1] = (uint8_t)((index >> 8) & 0xff);
+      memcpy(dst + 2, tile, COLOR_TILE_DATA_BYTES);
+      dst += COLOR_TILE_RECORD_BYTES;
+    }
+  } else {
+    for (int i = 0; i < count; i++) {
+      uint16_t index = (uint16_t)(p[0] | (p[1] << 8));
+      apply_tile(index, p + 2);
+      p += TILE_RECORD_BYTES;
+    }
   }
 
+  s_frame_expected_start += count;
   if (flags & FRAME_FINAL) {
-    if (!s_color_mode) {
+    if (s_frame_keyframe && s_frame_expected_start != tile_count_total()) {
+      APP_LOG(APP_LOG_LEVEL_WARNING,
+              "Incomplete keyframe %u (%d/%d tiles); requesting keyframe",
+              frame, s_frame_expected_start, tile_count_total());
+      s_frame_open = false;
+      s_frame_keyframe = false;
+      s_frame_expected_start = 0;
+      cancel_frame_stall_timer();
+      request_keyframe();
+      return;
+    }
+    if (s_color_mode) {
+      // Apply the whole frame in one go, then mark the layer dirty once. This
+      // makes multi-chunk RLE keyframes/deltas atomic with respect to redraws.
+      const uint8_t *rp = s_raw_frame;
+      for (int i = 0; i < s_frame_expected_start; i++) {
+        uint16_t index = (uint16_t)(rp[0] | (rp[1] << 8));
+        apply_color_tile(index, rp + 2);
+        rp += COLOR_TILE_RECORD_BYTES;
+      }
+    } else {
       memcpy(gbitmap_get_data(s_display), gbitmap_get_data(s_staging),
              (size_t)s_stride * s_height);
     }
@@ -696,7 +937,10 @@ static void handle_frame(DictionaryIterator *iter) {
     s_connected = true;
     s_last_rx_ms = now_ms();
     s_frame_open = false;
+    s_frame_keyframe = false;
+    s_frame_expected_start = 0;
     s_last_frame_id = frame;
+    cancel_frame_stall_timer();
     layer_mark_dirty(s_canvas);
     APP_LOG(APP_LOG_LEVEL_DEBUG, "Frame %u applied (%d tiles, flags=%d)",
             frame, count, flags);

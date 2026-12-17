@@ -2,6 +2,7 @@
 
 [![Build](https://github.com/dmyn1993/pebble-screen-mirror/actions/workflows/build.yml/badge.svg)](https://github.com/dmyn1993/pebble-screen-mirror/actions/workflows/build.yml)
 [![Release](https://img.shields.io/github/v/release/dmyn1993/pebble-screen-mirror)](https://github.com/dmyn1993/pebble-screen-mirror/releases/latest)
+[![Pebble Appstore](https://img.shields.io/badge/Pebble%20Appstore-Pebble%20Screen%20Mirror-fc4b4b)](https://apps.repebble.com/006c860afefb4c1395028a61)
 
 把 Android 手机屏幕以 **200×228 黑白 / 彩色画面**镜像到 Pebble Time 2（emery），
 并用触摸屏 / 按键反向操作手机。手机端支持两种注入方式：
@@ -16,7 +17,8 @@
 1. **Shizuku 视频（最高帧率，推荐）**：通过 Shizuku 启动 `app_process` helper，
    用隐藏 API 创建镜像虚拟显示，硬件 H.264 编码后经管道回传，App 内硬件解码。
    无 MediaProjection 授权弹窗、无锁屏中断；此模式还支持**手表彩色画面**
-   （每个 8×8 tile 内 6 色调色板 + 每像素 3-bit 索引，兼顾清晰度和帧率）。
+   （全帧 16 色 GColor8 调色板 + 每像素 4-bit 索引 + 自适应有序抖动 + RLE/deflate
+压缩，参考 OW Camera Remote 的彩色预览思路，并保留 delta tile 传输以维持帧率）。
 2. **系统录屏**（MediaProjection）：不需要 Shizuku，但受 OEM ROM 修改影响。
 3. **Shizuku 截图**（shell `screencap`；视频/系统录屏都不可用时的兼容兜底）。
 4. **盲操模式**（不传输画面，只保留触摸注入，作为最终兜底）。
@@ -25,10 +27,9 @@
 自动回退到 Shizuku 截图，再失败且开启了“画面获取失败时自动切换盲操兜底”就进入
 盲操模式。应用界面会**跟随手机系统语言自动显示中文或英文**，不需要手动切换。
 
-> **v1.4.0 需要同时升级手表 PBW**：新 PBW 在 `package.json` 里声明了
-> `companionApp`，官方 Pebble App 会为它启用 **PebbleKit2** 传输；手机端据此把
-> 多条 AppMessage 并发发送（不再逐条等 ACK）。实测滚动时 **8–15 fps**。
-> 彩色画面还需要 v1.4.0 PBW（协议 v2）；旧 PBW 自动回退到 Legacy 广播/黑白模式，
+> **v1.5.0 需要同时升级 APK 和 PBW**：新 PBW 声明 `companionApp` 并启用
+> **PebbleKit2**；彩色画面要求 APK 和 PBW 都是 v1.5.0+（协议 v5）。
+> v1.4.x PBW 仍能黑白运行，彩色自动回退为黑白；旧 PBW 回退到 Legacy 广播，
 > 功能可用但只有约 1–2 fps。
 
 > **直接下载**：最新 APK / PBW 在
@@ -36,8 +37,9 @@
 > 无需自己构建；源码构建见第 3–5 节。
 
 > 帧率受 Pebble 蓝牙 AppMessage 带宽限制：新版 PBW + PebbleKit2 下，静态页面只在
-> 内容变化时发送（几乎不占带宽），滚动/翻页约 **8–15 fps**；播放视频仍不适合。
-> 旧 PBW 或官方 App 不支持 PebbleKit2 时回退到 Legacy 广播，约 **1–2 fps**。
+> 内容变化时发送（几乎不占带宽）；滚动/翻页实测约 **14–20 fps**。全屏视频/照片
+> 帧每帧变化 tile 多，仍受 8K inbox 与 BLE 带宽限制（约 5–10 fps）；旧 PBW 或官方
+> App 不支持 PebbleKit2 时回退到 Legacy 广播，约 **1–2 fps**。
 
 ## 图标
 
@@ -56,7 +58,7 @@
 │ Pebble Time 2 (emery)             │
 │  Screen Mirror watchapp (C)       │
 │  · 1-bit tile 差分 200×228        │
-│  · 彩色：每 tile 6 色调色板 8-bit │
+│  · 彩色：16 色调色板 4-bit │
 │  · touch_service 原始触摸         │
 │  · 上/下键平移、Select 主页       │
 └───────────────┬───────────────────┘
@@ -75,7 +77,7 @@
 │    Shizuku 视频 → 系统录屏 →       │
 │    Shizuku 截图 → 盲操            │
 │  · 缩放 / 抖动 / 8×8 tile 差分     │
-│  · 彩色 tile 调色板（仅视频）      │
+│  · 彩色调色板量化（仅视频）      │
 │  · 背压、关键帧、PebbleKit2 并发   │
 │  · 触摸→手机坐标映射               │
 │  · 注入：Shizuku → 无障碍（降级）  │
@@ -158,8 +160,8 @@ pebble-screen-mirror/
   仅作为无 WSL 时的备选；CI 使用 Ubuntu。
 - 目标平台：`emery`（Pebble Time 2）。代码使用动态尺寸，理论上可扩展到 flint，
   但当前只构建/验证了 emery。
-- **PBW 必须与 APK 同版本（v1.4.0+）** 才能启用彩色画面；v1.3.0+ 的 PBW 仍可
-  黑白高帧率运行。旧 PBW 会自动回退 Legacy 广播。
+- **PBW 必须与 APK 同版本（v1.5.0+）** 才能启用彩色画面；v1.4.0 及更早的 PBW
+  仍可黑白高帧率运行。旧 PBW 会自动回退 Legacy 广播。
 
 ### 手机端
 
@@ -308,7 +310,7 @@ pebble install --adb <设备序列号> ScreenMirror-vX.Y.Z.pbw
    - 黑白处理：直接阈值 / Atkinson 抖动（仅黑白模式）
    - 注入方式：自动（优先 Shizuku）/ 无障碍 / Shizuku
    - 没有手动帧率上限：内部始终争取最快帧率，发送端按“最新帧”丢弃旧帧。
-   - 彩色画面自动启用：仅当画面来源是 **Shizuku 视频** 且 PBW 为 v1.4.0+。
+   - 彩色画面自动启用：仅当画面来源是 **Shizuku 视频** 且 APK/PBW 为 v1.5.0+。
    注：切换“画面来源”后需要停止并重新开始镜像才生效；界面语言跟随系统语言
    （中文系统显示中文，其他语言显示英文）。
 8. 保持常亮：首次使用先点状态卡下面的
@@ -350,29 +352,38 @@ pebble install --adb <设备序列号> ScreenMirror-vX.Y.Z.pbw
 ## 6. 传输与性能
 
 - 画面：200×228。黑白模式为 1-bit 像素 + 8×8 tile（每 tile 8 字节）。
-- 彩色模式：每个 8×8 tile 单独计算 6 色 GColor8 调色板，每像素 3-bit 索引
-  （palette 6 字节 + 索引 24 字节 = 30 字节数据，加 uint16 tile 索引共 32 字节）。
-  不再有 16×16 的大色块；整帧 725 tile 约 23.2KB，分 3 条 AppMessage 发送。
-- 手机端只发送变化的 tile；静态页面通常每帧仅 0–5 个 tile。变化超过 60% 或
-  切换视口/模式时才发送关键帧（725 tile ≈ 7.25KB）。
-- 传输层：新 PBW + 官方 App 2.1+ 时走 PebbleKit2，官方 App 为每个请求开协程，
-  手机端最多 3 帧在途；实测滚动时 **8–15 fps**、单条 ACK 约 35–75 ms。
-  旧 PBW 走 Legacy 广播，一条消息等一个 ACK，约 1–2 fps。
-- 彩色数据直接嵌入变化的 tile 记录，只有变化 tile 才发送；不再有独立色块消息。
-  彩色帧在发送端串行（同一时间最多 1 帧在途），避免 8K inbox 被多个大帧占满；
-  黑白模式仍保持 3 帧流水线。
-- 1-bit 阈值带 **±6 灰度滞回**，用于抑制 H.264 有损压缩在文字边缘产生的
-  “假变化”；否则静态画面也会每帧刷新大量 tile。
+- 彩色模式（协议 v5）：全帧共用 16 色 GColor8 调色板，每像素 4-bit 索引，
+  8×8 tile 32 字节（加 uint16 tile 索引共 34 字节）。调色板从 Pebble 64 色中按
+  出现频率选出，只在关键帧时重选；delta 帧沿用同一调色板。
+- 彩色映射使用 8×8 Bayer 有序抖动，强度与调色板绑定：选调色板时根据“离调色板
+  ≥50 的像素占比”决定轻抖动（±8/255，适合 UI/文字）或强抖动（±24/255，适合
+  照片/渐变），delta 帧沿用同一模式。这样 UI 白底/按钮/文字保持干净，照片色带
+  被打散成 ow-camera 风格细纹理；强度不逐帧翻转，避免整屏 tile 抖动和关键帧风暴。
+- 色彩压缩（v5）：视频/照片页变化 tile 多。若整帧 raw deflate 后能放进一条
+  AppMessage（典型 UI 关键帧 24.6KB → 4–7KB），就用 `FRAME_DEFLATE` 单消息发送，
+  手表用 tinflate 解压；照片/全屏视频压缩后仍超单消息上限时，回退到按 tile RLE
+  分块发送。8K inbox 下 UI 关键帧通常 1 条消息，照片关键帧约 3 条。
+- 手机端只发送变化的 tile；静态页面通常每帧仅 0–10 个 tile。彩色自动关键帧只在
+  “≥85% tile 变化且距上次关键帧 ≥600ms”时触发，避免视频/转场逐帧重建调色板；
+  开始、平移、切换取景、手表请求等强制关键帧不受限制。黑白仍为 60% 阈值。
+- 传输层：PebbleKit2 下最多 3 帧在途，并按 8K inbox 做字节预算（在途估算
+  ≤ inbox-500B）；大帧自动降为 1 帧在途，关键帧单独发送；等待期间只保留最新一帧。
+  实测滚动 **14–20 fps**、单条 ACK 约 35–75 ms；旧 PBW 走 Legacy 广播，约 1–2 fps。
+- 1-bit 阈值带 **±6 灰度滞回**，抑制 H.264 文字边缘假变化；彩色模式不使用该滞回，
+  而靠确定性抖动 + 85% 阈值/600ms 限流控制关键帧。
 - 没有手动帧率上限：采集端内部按 30 fps 目标、发送端按最新帧丢弃（latest-wins），
-  不会排队堆积；实际帧率由 BLE 带宽决定。
-- 首次连接/切换视口会有一次整帧传输。
+  不会排队堆积；实际帧率由采集与 BLE 带宽决定。
+- 首次连接/切换视口/平移会发送整帧关键帧；稳态滚动期间关键帧为 0。
 - 手表端黑白模式有两块 1-bit 位图（约 12KB）；彩色模式额外分配 200×228 8-bit
-  GBitmap（约 45.6KB），不再需要 mask；emery 内存足够。
+  GBitmap（约 45.6KB）和 24.6KB 帧缓冲（deflate 解压 / RLE 缓冲共用，tinflate），
+  构建 footprint 约 38KB / 128KB，heap 余量充足。
 - 触摸轨迹不逐点实时发送：手表在本地记录折线，松手时用一条 `PATH`
   消息发送（最多 256 点、约 1KB），避免每个 MOVE 都占一条 AppMessage。
   回放形状与手表轨迹一致，但注入时机是松手后，不是实时指针。
-- 采集：Shizuku 视频在 helper 里用 480px 宽虚拟显示 + 硬件编码，App 端硬件解码后
-  只按目标 fps 转 ARGB；系统录屏/截图同样先缩放到 480px 宽，降低 CPU/GPU 负担。
+- 采集：Shizuku 视频 helper 用 **240px 宽**虚拟显示 + 硬件 H.264，App 端硬件解码后
+  直接按目标尺寸交付（视口模式 200×434 与源尺寸接近，用轻量双线性缩放，不再每帧
+  创建/缩放 Bitmap）；helper 每 100ms 重复上一帧作为静态页兜底。系统录屏/截图仍为
+  480px 宽，按需缩放。
 
 ---
 
@@ -510,21 +521,27 @@ Android 的隐私策略会在锁屏/灭屏时停止 MediaProjection（一加/Col
 
 ### 画面很卡 / 更新很慢
 
-- 确认 APK 和 PBW 都是 v1.4.0+，且官方 App 是 2.1+；旧 PBW 会回退到 Legacy
+- 确认 APK 和 PBW 都是 v1.5.0+，且官方 App 是 2.1+；旧 PBW 会回退到 Legacy
   广播/黑白模式，只有约 1–2 fps。
+- 切换视频时若残留上一帧色块：v1.5.0 已改为整帧原子应用并加帧序/块完整性校验；
+  请确认 APK 和 PBW 都是最新 v1.5.0 构建。
 - 画面来源优先选“自动”或“Shizuku 视频”；系统录屏失败时也会自动回退。
 - 用“直接阈值”而不是 Atkinson（黑白模式），文字更清晰、差分更稳定。
-- 彩色模式每个 8×8 tile 只有 6 色，复杂照片会有一定色阶；UI/文字已不再是大色块。
-- 避免播放视频；这是蓝牙 AppMessage 的物理限制。
-- 新协议下平移只发送变化的 tile，不再每次触发整帧关键帧。
+- 彩色模式使用 16 色 4-bit + 自适应抖动；UI 文字/按钮干净，照片/渐变有 ow-camera
+  风格细纹理。
+- 全屏视频/照片帧每帧变化 tile 多，受蓝牙带宽限制通常约 5–10 fps；避免用镜像看视频。
+- 平移视口（UP/DOWN）会因 offset 变化触发一次整帧关键帧，连续按会降低帧率；这是
+  当前差分模型的限制。
 
 ### 彩色画面不显示 / 只有黑白
 
-- 彩色只在 **画面来源 = Shizuku 视频** 且 **PBW 为 v1.4.0+** 时启用；
+- 彩色只在 **画面来源 = Shizuku 视频** 且 **APK/PBW 均为 v1.5.0+** 时启用；
   Shizuku 截图、系统录屏、盲操都保持黑白（减少带宽/兼容旧 PBW）。
-- 旧 PBW（v1.3.x 及更早）不支持协议 v2，自动保持黑白；升级 PBW 即可。
-- 彩色画面每个 8×8 tile 使用 6 色调色板 + 每像素 3-bit 索引；复杂照片会有少量色阶，
-  UI/文字不会再有 16×16 色块感。
+- 旧 PBW（v1.4.x 及更早）协议不是 v5，自动保持黑白；升级 PBW 即可。
+- 彩色画面使用全帧 16 色调色板 + 每像素 4-bit 索引 + 自适应有序抖动 + deflate/RLE
+  压缩；UI/文字颜色更接近手机源画面，渐变有细微抖动纹理。
+- 切换取景（整屏缩放 → 竖屏视口）后上下键不能平移：v1.5.0 已修复（返回视口前
+  重新计算并下发 `MAX_OFF`）；请确认 APK 和 PBW 都是 v1.5.0+。
 - 如果彩色下明显掉帧，确认没有同时运行其他占用 BLE 的应用，或换回黑白（改用
   Shizuku 截图/系统录屏）。
 
@@ -575,11 +592,57 @@ AGP、AndroidX、Material、Shizuku 等依赖。
   配置/滚动条、按键平移；
 - Android 工程使用 Gradle 8.11.1 / AGP 8.9.1 / JDK 17 构建成功，
   产物 `android-app/app/build/outputs/apk/debug/app-debug.apk`；
-- Android 单元测试 25 项全部通过（帧编码/位序、滞回去噪、tile 分块与
-  `KEY_TILE_START` 语义、彩色 tile 调色板、视口映射、触摸分类、Legacy JSON 编解码），
-  `:app:lintDebug` 通过。
+- Android 单元测试 33 项全部通过（帧编码/位序、滞回去噪、tile 分块与
+  `KEY_TILE_START` 语义、16 色 4-bit 调色板/抖动编码、ColorTileRle 往返与畸形流、
+  v5 deflate/RLE 消息回环、85% 关键帧阈值与 600ms 限流、空帧不消耗帧号、视口映射、
+  触摸分类、Legacy JSON 编解码），`:app:lintDebug` 通过。
 - v1.2.0：中英文界面、Shizuku 截图画面来源、盲操兜底已在开发机上编译、
   单元测试与 lint 全部通过（详见 [`docs/CHANGELOG.md`](docs/CHANGELOG.md)）。
+
+v1.5.0 改动（本地实现并已在真机验证，发布待确认）：
+
+- 彩色画面从“每 8×8 tile 6 色 + 3-bit”升级为 ow-camera-remote 风格的
+  **全帧 16 色 GColor8 调色板 + 每像素 4-bit + 自适应有序抖动**；保留 8×8 delta
+  tile，并加入 **deflate 单消息 + RLE 回退** 压缩，提高带宽受限下的帧率；
+- 抖动强度与调色板绑定（轻抖动 UI / 强抖动照片），不再逐帧翻转；自动关键帧改为
+  ≥85% tile 变化且间隔 ≥600ms，避免滚动/视频逐帧重建调色板；
+- 帧率优化：Shizuku 视频采集从 480px 降到 **240px** 并去掉每帧 Bitmap 缩放；
+  PebbleKit2 下最多 3 帧在途并按 8K inbox 做字节预算、关键帧单独发送、等待时只留
+  最新帧；
+- 修复取景方式切换 Bug：从“整屏缩放”切回“竖屏视口”时，手机在发送 CONFIG 之前
+  没有重新计算 `MAX_OFF`，手表收到 `max_off=0` 后忽略上下键。现在先
+  `updateMaxOffset()` 再 `sendConfig()`；真机日志确认 FIT→VIEWPORT 会下发
+  `CONFIG 200x228 max_off=206 mode=0`；
+- 修复抖音切换视频时“第二帧随机位置残留上一帧色块/马赛克”：
+  - 根因是 v5 的 RLE 回退帧可能跨多条 AppMessage；手表此前逐块写入彩色显示位图，
+    若上一帧的 redraw 尚未执行，下一帧的 chunk 会在重绘前改掉部分 tile，屏幕就
+    显示两帧混合。第一版 1.5.0 没有 RLE 多块回退，所以当时没有暴露；
+  - 现在 RLE 帧先缓冲进 `s_raw_frame`（与 deflate 共用 24.6KB 缓冲），到 `FINAL`
+    才一次性写入显示位图并 `layer_mark_dirty`，多块帧对重绘完全原子；
+  - 同时补上严格帧序/空洞校验：delta 只接受 `last+1`，乱序/丢帧时拒绝并请求关键帧；
+    块偏移连续性、关键帧 725 tile 完整性、800ms 帧停滞超时都会触发关键帧恢复；
+    空 delta 帧不再消耗帧号；只有通过校验的消息才能更新调色板；
+    pending delta 不再被丢弃（除非被强制关键帧替换，此时同步 `encoder.reset()`）；
+  - 抖音快速切换视频压力测试：连续 126 帧应用、0 条 warning/丢帧，截图与暂停帧
+    均与手机一致；抽帧比对手机编码侧与手表显示缓冲的 FNV checksum 也一致；
+- 协议升级到 **v5**（`KEY_PALETTE`、`HELLO_FLAG_COLOR_4BIT`、`FRAME_DEFLATE` +
+  RLE 回退）；新旧 APK/PBW 混合使用时会自动退回黑白，不会误解析；
+- 真机验证（OnePlus PKX110 / Android 16 / Pebble Time 2）：
+  - 状态卡显示“操作注入：自动（Shizuku）”“画面来源：Shizuku 视频（彩色）”；
+  - 手表截图确认：白底/蓝按钮/深色文字干净清楚，不再有每 tile 色块；主屏渐变
+    使用强抖动后色带明显平滑；
+  - 帧率（5 s 窗口）：App UI 空闲约 9–13 fps（内容变化少时只发变化 tile）；连续
+    滚动典型 **17–20 fps**（avgTiles ≈300–336、ACK 66–85 ms），更重的页面约
+    9–12 fps（帧更大时自动降为 1 帧在途）；App 切换/抖音刷视频约 12–15 fps；
+    滚动期间关键帧 0、无 NACK/丢包；App 切换/转场只触发 1–2 次关键帧；全屏视频
+    仍受 BLE 带宽限制（约 5–10 fps）；
+  - 取景切换：整屏缩放 `CONFIG max_off=0 mode=1`，切回竖屏视口
+    `CONFIG max_off=206 mode=0`，手表恢复平移并显示滚动条；
+  - 真机上用手表画路径/触摸时 `watch path ... via Shizuku` 注入正常；
+  - 已知取舍：强抖动照片页有细密纹理（类似 ow-camera 预览）；全屏视频帧率受
+    8K inbox/BLE 带宽限制。
+- 主机编码回环：33 项单测通过（调色板/nibble、RLE 往返/畸形流、v5 deflate/RLE
+  消息回环、85% 阈值/600ms 限流、空帧帧号、整屏换色换调色板）；lint 通过。
 
 v1.4.0 改动（本地构建，未上传）：
 
@@ -664,6 +727,18 @@ v1.4.0 彩色画面（Shizuku 视频 + 每 8×8 tile 6 色调色板，无大色�
 
 ![v1.4.0 彩色真机画面](docs/images/watch-color-v1.4.0.png)
 
+v1.5.0 真机彩色画面（16 色 4-bit 调色板 + 自适应抖动 + deflate/RLE + delta tile）：
+
+![v1.5.0 彩色真机画面](docs/images/watch-color-v1.5.0.png)
+
+v1.5.0 主屏渐变（照片/渐变帧使用强抖动，色带更平滑）：
+
+![v1.5.0 彩色主屏](docs/images/watch-color-v1.5.0-home.png)
+
+v1.5.0 整屏缩放模式（长按 Select 切换；此时 `MAX_OFF=0`，切回竖屏视口后恢复平移）：
+
+![v1.5.0 整屏缩放](docs/images/watch-color-v1.5.0-fit.png)
+
 路径回放验证（合成 32 点圆，手机录屏里可见系统记录的轨迹）：
 
 ![路径回放](docs/images/watch-path-test.png)
@@ -675,7 +750,7 @@ v1.4.0 彩色画面（Shizuku 视频 + 每 8×8 tile 6 色调色板，无大色�
 仓库包含两个 GitHub Actions：
 
 - `.github/workflows/build.yml`：push 到 `main` / PR / 手动触发时，
-  构建 watchapp PBW 和 Android debug APK，运行 25 项单测与 lint，上传 artifacts；
+  构建 watchapp PBW 和 Android debug APK，运行 33 项单测与 lint，上传 artifacts；
 - `.github/workflows/release.yml`：推送 `v*` tag 时，重新按 tag 版本构建，
   自动创建 GitHub Release，并附上 APK、PBW 和 `SHA256SUMS.txt`。
 

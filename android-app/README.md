@@ -18,7 +18,7 @@
 
 | 类 | 说明 |
 |---|---|
-| `ShizukuVideoCapture` | 最高帧率：Shizuku `app_process` helper 创建镜像 VirtualDisplay + 硬件 H.264，App 内 MediaCodec 解码；v1.4.0 PBW 下支持彩色 |
+| `ShizukuVideoCapture` | 最高帧率：Shizuku `app_process` helper 创建 240px 宽镜像 VirtualDisplay + 硬件 H.264，App 内 MediaCodec 解码并直接缩放；配合 v1.5.0 PBW 支持彩色 |
 | `ScreenCapture` | 系统录屏（MediaProjection + VirtualDisplay） |
 | `ShizukuScreenCapture` | Shizuku shell `screencap -p` 截图；长驻文本流优先，逐帧拉取回退 |
 | `BlindCapture` | 盲操兜底；不采集画面，生成 200×228 触摸板图，触摸映射到整块手机屏幕 |
@@ -27,10 +27,13 @@
 “自动”在 Shizuku 可用时优先 Shizuku 视频，失败回退 Shizuku 截图/系统录屏；
 开启“画面获取失败时自动切换盲操兜底”后，全部失败会进入盲操模式。
 
-彩色画面仅在 **Shizuku 视频 + PBW v1.4.0（协议 v2）** 下启用：手机端为每个
-8×8 tile 计算 6 色 GColor8 调色板和每像素 3-bit 索引，手表用 8-bit GBitmap 渲染；
-彩色帧串行发送以避免 8K inbox 丢包。其他来源/旧 PBW 保持黑白。
-没有手动帧率上限，内部始终按最高帧率 latest-wins 处理。
+彩色画面仅在 **Shizuku 视频 + APK/PBW v1.5.0（协议 v5）** 下启用：手机端为
+整帧选择 16 色 GColor8 调色板（关键帧重选），每像素 4-bit 索引 + 与调色板绑定的
+8×8 有序抖动（UI 轻、照片强），按 8×8 delta tile 发送；v5 对彩色帧做单消息
+raw deflate（超限回退 RLE 分块），手表按调色板展开为 8-bit GBitmap 像素。
+其他来源/旧 PBW 保持黑白。
+没有手动帧率上限，内部始终按最高帧率 latest-wins 处理；PebbleKit2 下按 8K inbox
+做在途字节预算（最多 3 帧并发，大帧/关键帧自动串行）。
 
 ## 构建
 

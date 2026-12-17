@@ -1,7 +1,6 @@
 package com.pebblemirror.companion.capture;
 
 import android.content.Context;
-import android.graphics.Bitmap;
 import android.hardware.display.DisplayManager;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -35,7 +34,9 @@ public final class ShizukuVideoCapture implements CaptureSource {
     private static final String TAG = "PebbleMirrorVideoCapture";
     private static final String HELPER_TAG = "PebbleMirrorVideoHelper";
 
-    private static final int MAX_CAPTURE_WIDTH = 480;
+    // Native watch-scaled width is 200px; 240 keeps a little supersampling
+    // while making the YUV->ARGB conversion ~4x cheaper than 480px.
+    private static final int MAX_CAPTURE_WIDTH = 240;
     private static final int VIDEO_BIT_RATE = 2_500_000;
     private static final int ENCODER_FPS_HINT = 60;
     private static final long WATCHDOG_INTERVAL_MS = 2000;
@@ -374,25 +375,88 @@ public final class ShizukuVideoCapture implements CaptureSource {
         int realPhoneHeight = Math.max(1, phoneHeight);
         ViewportMapper.Scale geometry = ViewportMapper.compute(
                 realPhoneWidth, realPhoneHeight, watchWidth, watchHeight, mode);
-        Bitmap source = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-        try {
-            source.setPixels(argb, 0, width, 0, 0, width, height);
-            Bitmap scaled = Bitmap.createScaledBitmap(
-                    source, geometry.scaledWidth, geometry.scaledHeight, true);
-            try {
-                int[] pixels = new int[geometry.scaledWidth * geometry.scaledHeight];
-                scaled.getPixels(pixels, 0, geometry.scaledWidth, 0, 0,
-                        geometry.scaledWidth, geometry.scaledHeight);
-                callback.onScaledFrame(pixels, geometry.scaledWidth,
-                        geometry.scaledHeight, realPhoneWidth, realPhoneHeight);
-            } finally {
-                if (scaled != source) {
-                    scaled.recycle();
-                }
-            }
-        } finally {
-            source.recycle();
+        int targetWidth = geometry.scaledWidth;
+        int targetHeight = geometry.scaledHeight;
+
+        // The controller keeps the array ownership; H264VideoDecoder reuses its
+        // ARGB buffer, so always hand off a fresh array. In viewport mode the
+        // capture size usually matches the watch-scaled size exactly, which
+        // avoids any Bitmap round-trip or resampling (the previous code created
+        // and scaled a 480x1042 Bitmap per frame, capping delivery near 10-15 fps).
+        int[] pixels;
+        if (targetWidth == width && targetHeight == height) {
+            pixels = argb.clone();
+        } else {
+            pixels = scaleArgbBilinear(argb, width, height, targetWidth, targetHeight);
         }
+        callback.onScaledFrame(pixels, targetWidth, targetHeight,
+                realPhoneWidth, realPhoneHeight);
+    }
+
+    /** Small, allocation-light bilinear scaler for the capture -> watch image. */
+    private static int[] scaleArgbBilinear(int[] src, int sw, int sh,
+                                           int dw, int dh) {
+        int[] dst = new int[dw * dh];
+        int[] x0s = new int[dw];
+        int[] x1s = new int[dw];
+        int[] wxs = new int[dw]; // 0..256 fixed point
+        for (int x = 0; x < dw; x++) {
+            float fx = ((x + 0.5f) * sw / dw) - 0.5f;
+            int x0 = (int) Math.floor(fx);
+            float wx = fx - x0;
+            if (x0 < 0) {
+                x0 = 0;
+                wx = 0;
+            } else if (x0 >= sw - 1) {
+                x0 = sw - 1;
+                wx = 0;
+            }
+            x0s[x] = x0;
+            x1s[x] = Math.min(sw - 1, x0 + 1);
+            wxs[x] = Math.round(wx * 256f);
+        }
+        for (int y = 0; y < dh; y++) {
+            float fy = ((y + 0.5f) * sh / dh) - 0.5f;
+            int y0 = (int) Math.floor(fy);
+            float wy = fy - y0;
+            if (y0 < 0) {
+                y0 = 0;
+                wy = 0;
+            } else if (y0 >= sh - 1) {
+                y0 = sh - 1;
+                wy = 0;
+            }
+            int y1 = Math.min(sh - 1, y0 + 1);
+            int wyi = Math.round(wy * 256f);
+            int row0 = y0 * sw;
+            int row1 = y1 * sw;
+            int outRow = y * dw;
+            for (int x = 0; x < dw; x++) {
+                int p00 = src[row0 + x0s[x]];
+                int p10 = src[row0 + x1s[x]];
+                int p01 = src[row1 + x0s[x]];
+                int p11 = src[row1 + x1s[x]];
+                int wx = wxs[x];
+                int w00 = (256 - wx) * (256 - wyi);
+                int w10 = wx * (256 - wyi);
+                int w01 = (256 - wx) * wyi;
+                int w11 = wx * wyi;
+                int r = (((p00 >> 16) & 0xff) * w00
+                        + ((p10 >> 16) & 0xff) * w10
+                        + ((p01 >> 16) & 0xff) * w01
+                        + ((p11 >> 16) & 0xff) * w11) >> 16;
+                int g = (((p00 >> 8) & 0xff) * w00
+                        + ((p10 >> 8) & 0xff) * w10
+                        + ((p01 >> 8) & 0xff) * w01
+                        + ((p11 >> 8) & 0xff) * w11) >> 16;
+                int b = ((p00 & 0xff) * w00
+                        + (p10 & 0xff) * w10
+                        + (p01 & 0xff) * w01
+                        + (p11 & 0xff) * w11) >> 16;
+                dst[outRow + x] = 0xff000000 | (r << 16) | (g << 8) | b;
+            }
+        }
+        return dst;
     }
 
     // ------------------------------------------------------------------

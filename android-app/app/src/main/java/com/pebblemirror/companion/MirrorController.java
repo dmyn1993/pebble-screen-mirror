@@ -75,6 +75,13 @@ public final class MirrorController {
     private int watchSession = -1;
     private boolean forceKeyframe = true;
     private int sendsInFlight;
+    /** Estimated AppMessage bytes currently in flight (colour frames only). */
+    private int inFlightBytes;
+    /** A colour frame that could not be sent yet because of the inbox budget. */
+    private FrameEncoder.TileFrame pendingFrame;
+    /** Estimate of the most recently sent frame, used to avoid encoding a frame
+     *  that clearly cannot fit alongside the frames already in flight. */
+    private int lastSentEstimateBytes;
     private long watchLastSeenMs;
     // Watch-facing status strings stay ASCII: the Pebble firmware fonts used by
     // the watchapp do not contain CJK glyphs, and the phone app is localized.
@@ -204,6 +211,10 @@ public final class MirrorController {
             encoder.reset();
             watchConfigured = false;
             forceKeyframe = true;
+            // Recompute the viewport bounds for the new mode BEFORE sending
+            // CONFIG. Otherwise FIT -> VIEWPORT sends max_off=0, the watch
+            // stores it, and Up/Down panning is ignored until a later CONFIG.
+            updateMaxOffset();
             viewportOffset = ViewportMapper.clampOffset(viewportOffset, maxOffset);
             if (capture != null) {
                 capture.setTargetFps(CaptureSource.TARGET_FPS);
@@ -223,6 +234,10 @@ public final class MirrorController {
             link = newLink;
             newLink.setIdleListener(this::trySendLatest);
             sendsInFlight = 0;
+            inFlightBytes = 0;
+            lastSentEstimateBytes = 0;
+            pendingFrame = null;
+            encoder.reset();
             watchConfigured = false;
             watchSession = -1;
             forceKeyframe = true;
@@ -239,6 +254,11 @@ public final class MirrorController {
                 watchConfigured = false;
                 watchSession = -1;
                 sendsInFlight = 0;
+                inFlightBytes = 0;
+                lastSentEstimateBytes = 0;
+                pendingFrame = null;
+                encoder.reset();
+                forceKeyframe = true;
                 touchGesture.reset();
                 notifyChanged();
             }
@@ -290,6 +310,8 @@ public final class MirrorController {
             capture = null;
             captureKind = -1;
             mirroring = false;
+            pendingFrame = null;
+            encoder.reset();
             resetTouchTrail();
             frameDirty = false;
             forceKeyframe = true;
@@ -306,6 +328,8 @@ public final class MirrorController {
             capture = null;
             captureKind = -1;
             mirroring = false;
+            pendingFrame = null;
+            encoder.reset();
             resetTouchTrail();
             frameDirty = false;
             forceKeyframe = true;
@@ -435,7 +459,7 @@ public final class MirrorController {
         boolean sessionChanged = session != watchSession;
         watchSession = session;
         int newProtocolVersion = Math.max(1, protocolVersion);
-        boolean newColorCapable = (helloFlags & WatchProtocol.HELLO_FLAG_COLOR) != 0;
+        boolean newColorCapable = (helloFlags & WatchProtocol.HELLO_FLAG_COLOR_4BIT) != 0;
         boolean capabilityChanged = newColorCapable != watchColorCapable;
         boolean versionChanged = newProtocolVersion != watchProtocolVersion;
         boolean changed = newWidth != watchWidth || newHeight != watchHeight
@@ -741,26 +765,84 @@ public final class MirrorController {
     }
 
     private int maxFramesInFlight(WatchLink currentLink) {
-        // PebbleKit2 handles concurrent requests, so keep several frames in
-        // flight to hide the ~0.5 s BLE AppMessage round trip. The legacy
-        // broadcast path is serialized inside the Pebble app.
-        if (!currentLink.supportsPipelining()) {
-            return 1;
+        // PebbleKit2 handles concurrent requests; the legacy broadcast path is
+        // serialized inside the Pebble app. Colour frames are additionally
+        // paced by an in-flight byte budget (see canSendFrame).
+        return currentLink.supportsPipelining() ? 3 : 1;
+    }
+
+    private int estimateFrameBytes(FrameEncoder.TileFrame frame) {
+        int dataBytes = WatchProtocol.encodedFrameBytes(frame, maxInbox);
+        int chunks = WatchProtocol.frameMessageCount(frame, maxInbox);
+        int overhead = 128 + (frame.colorMode ? FrameEncoder.COLOR_PALETTE_SIZE : 0);
+        return dataBytes + chunks * overhead;
+    }
+
+    private boolean canSendFrame(FrameEncoder.TileFrame frame, WatchLink currentLink) {
+        if (sendsInFlight >= maxFramesInFlight(currentLink)) {
+            return false;
         }
-        // Colour frames are larger (up to 3 AppMessages for a keyframe) and
-        // the watch's 8K inbox cannot buffer several of them at once. Send one
-        // at a time so the watch processes every chunk instead of NACKing.
-        return colorEnabled() ? 1 : 3;
+        if (!frame.colorMode || !currentLink.supportsPipelining()) {
+            return true;
+        }
+        // Keyframes rebuild the whole palette and are large; let them go alone.
+        if (frame.keyframe) {
+            return sendsInFlight == 0;
+        }
+        // Small/medium deltas can overlap (up to 3 frames) as long as the
+        // estimated total stays below the watch's 8K AppMessage inbox with a
+        // safety margin. This hides the per-message round trip without the
+        // NACK/keyframe storm seen when several keyframes were pipelined.
+        if (sendsInFlight == 0) {
+            return true;
+        }
+        int budget = Math.max(1024, maxInbox - 500);
+        return inFlightBytes + estimateFrameBytes(frame) <= budget;
     }
 
     private void trySendLatest() {
         WatchLink currentLink = link;
-        if (!watchOpen || currentLink == null || !mirroring
-                || sendsInFlight >= maxFramesInFlight(currentLink)) {
+        if (!watchOpen || currentLink == null || !mirroring) {
             return;
         }
         if (!currentLink.supportsPipelining() && currentLink.isBusy()) {
             return;
+        }
+        // A forced keyframe (mode/pan/capture change, watch request) supersedes
+        // any encoded delta waiting for budget. That delta already advanced the
+        // encoder's diff base but was never sent, so reset the encoder too: the
+        // upcoming keyframe is self-contained and resets the watch's base.
+        // Never drop an encoded delta while keeping its base: that leaves stale
+        // tiles (previous video frame) on the watch until the next keyframe.
+        if (forceKeyframe && pendingFrame != null) {
+            pendingFrame = null;
+            encoder.reset();
+        }
+        if (pendingFrame != null) {
+            if (canSendFrame(pendingFrame, currentLink)) {
+                FrameEncoder.TileFrame frame = pendingFrame;
+                pendingFrame = null;
+                sendFrame(currentLink, frame);
+            }
+            // Otherwise keep waiting; newer captures coalesce in latestPixels and
+            // are encoded only after this pending frame is delivered.
+            return;
+        }
+        if (sendsInFlight >= maxFramesInFlight(currentLink)) {
+            return;
+        }
+        if (colorEnabled() && sendsInFlight > 0) {
+            if (forceKeyframe) {
+                // Keyframes rebuild the palette and all tiles; send them alone so
+                // a multi-chunk keyframe can never interleave with a delta.
+                return;
+            }
+            int budget = Math.max(1024, maxInbox - 500);
+            if (inFlightBytes + lastSentEstimateBytes > budget) {
+                // The previous frame was already large; let this capture coalesce
+                // instead of encoding a frame that likely cannot be in flight.
+                return;
+            }
         }
 
         final int[] pixels;
@@ -821,7 +903,19 @@ public final class MirrorController {
             return;
         }
 
+        if (!canSendFrame(frame, currentLink)) {
+            pendingFrame = frame;
+            return;
+        }
+        sendFrame(currentLink, frame);
+    }
+
+    private void sendFrame(WatchLink currentLink, FrameEncoder.TileFrame frame) {
+        final boolean blind = isBlindCapture();
+        final int frameBytes = estimateFrameBytes(frame);
         sendsInFlight++;
+        inFlightBytes += frameBytes;
+        lastSentEstimateBytes = frameBytes;
         final long sendStartedMs = SystemClock.uptimeMillis();
         statsTilesSent += frame.tiles.size();
         if (frame.keyframe) {
@@ -830,7 +924,9 @@ public final class MirrorController {
         try {
             currentLink.sendFrame(frame, maxInbox, success -> main.post(() -> {
                 sendsInFlight = Math.max(0, sendsInFlight - 1);
+                inFlightBytes = Math.max(0, inFlightBytes - frameBytes);
                 if (!success) {
+                    pendingFrame = null;
                     encoder.reset();
                     forceKeyframe = true;
                     frameDirty = true;
@@ -856,6 +952,8 @@ public final class MirrorController {
             }));
         } catch (Throwable t) {
             sendsInFlight = Math.max(0, sendsInFlight - 1);
+            inFlightBytes = Math.max(0, inFlightBytes - frameBytes);
+            pendingFrame = null;
             encoder.reset();
             forceKeyframe = true;
             frameDirty = true;
@@ -871,9 +969,15 @@ public final class MirrorController {
         }
     }
 
-    /** Colour is only produced by the Shizuku video source and a v2 PBW. */
+    /**
+     * Colour (protocol v3, 16-colour 4-bit palette) is only produced by the
+     * Shizuku video source and a v3 PBW that reports the 4-bit capability.
+     * Older PBWs keep the 1-bit path; old APKs never see the v3 capability bit
+     * and stay mono with a new PBW.
+     */
     private boolean colorEnabled() {
-        return watchProtocolVersion >= 2 && watchColorCapable
+        return watchProtocolVersion >= WatchProtocol.PROTOCOL_VERSION
+                && watchColorCapable
                 && captureKind == CaptureSource.KIND_SHIZUKU_VIDEO;
     }
 

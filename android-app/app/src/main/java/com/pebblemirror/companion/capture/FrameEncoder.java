@@ -8,22 +8,38 @@ import java.util.List;
  *
  * <p>Mono mode: 1-bit pixels packed LSB-first, 8x8 tiles (8 data bytes).</p>
  *
- * <p>Colour mode (8x8 tile, protocol v2): 4-entry GColor8 palette + two bits per
- * pixel. A tile is therefore 20 data bytes: 4 palette bytes followed by 16
- * index bytes (four 2-bit indices per byte, LSB first). This keeps per-pixel
- * colour detail without the coarse 16x16 colour blocks of the first colour
- * prototype.</p>
+ * <p>Colour mode (protocol v3): one 16-colour palette for the whole frame
+ * plus per-pixel 4-bit palette indices, 8x8 tiles (32 data bytes). The palette
+ * is chosen from the 64 Pebble GColor8 colours when a keyframe is built and is
+ * kept for delta frames. A light 8x8 ordered (Bayer) dither smooths gradients
+ * without changing palette-exact UI colours; unlike error diffusion it is
+ * deterministic, so unchanged tiles stay byte-identical between frames and
+ * only genuinely changed tiles are sent.</p>
+ *
+ * <p>The approach is inspired by OW Camera Remote's 4-bit palette preview
+ * (16 colours, Pebble GColor palette, dithering), adapted here to delta tiles
+ * so screen mirroring keeps its high frame rate.</p>
  */
 public final class FrameEncoder {
     public static final int TILE = 8;
-    /** Colours per tile. */
-    public static final int COLOR_PALETTE = 6;
-    /** Colour tile payload: 8 palette bytes + 64 * 3 bits of indices. */
-    public static final int COLOR_TILE_DATA_BYTES = COLOR_PALETTE
-            + (TILE * TILE * 3 + 7) / 8;
+    /** Colours in the frame-wide palette. */
+    public static final int COLOR_PALETTE_SIZE = 16;
+    /** Colour tile payload: 64 pixels at 4 bits each (high nibble first). */
+    public static final int COLOR_TILE_DATA_BYTES = TILE * TILE / 2;
     /** Wire record: uint16 tile index + COLOR_TILE_DATA_BYTES. */
     public static final int COLOR_TILE_RECORD_BYTES = 2 + COLOR_TILE_DATA_BYTES;
     public static final int MONO_TILE_RECORD_BYTES = 2 + TILE;
+    /**
+     * Ordered-dither strength in 8-bit RGB units. UI-like frames (most pixels
+     * close to a palette colour) use the light pattern so text and flat
+     * surfaces stay clean; photo/gradient frames (many pixels far from the
+     * palette) use the strong pattern to smooth banding.
+     */
+    private static final int DITHER_SPREAD_LIGHT = 16;
+    private static final int DITHER_SPREAD_STRONG = 48;
+    private static final int DITHER_FAR_DISTANCE = 50;
+    private static final int[] BAYER_LIGHT = buildBayerOffsets(TILE, DITHER_SPREAD_LIGHT);
+    private static final int[] BAYER_STRONG = buildBayerOffsets(TILE, DITHER_SPREAD_STRONG);
 
     public enum Dither {
         ATKINSON,
@@ -32,7 +48,7 @@ public final class FrameEncoder {
 
     public static final class TileRecord {
         public final int index;
-        /** 8 bytes in mono mode, 20 bytes in colour mode. */
+        /** 8 mask bytes in mono mode, 32 packed 4-bit pixel bytes in colour mode. */
         public final byte[] data;
 
         TileRecord(int index, byte[] data) {
@@ -48,12 +64,15 @@ public final class FrameEncoder {
         public final int maxOffset;
         public final int mode;
         public final boolean keyframe;
-        /** True when {@link TileRecord#data} is a colour palette/index payload. */
+        /** True when {@link TileRecord#data} holds packed 4-bit colour pixels. */
         public final boolean colorMode;
+        /** 16 GColor8 palette bytes for colour frames, null for mono frames. */
+        public final byte[] colorPalette;
         public final List<TileRecord> tiles;
 
         TileFrame(int frameId, int width, int height, int maxOffset, int mode,
-                  boolean keyframe, boolean colorMode, List<TileRecord> tiles) {
+                  boolean keyframe, boolean colorMode, byte[] colorPalette,
+                  List<TileRecord> tiles) {
             this.frameId = frameId;
             this.width = width;
             this.height = height;
@@ -61,6 +80,7 @@ public final class FrameEncoder {
             this.mode = mode;
             this.keyframe = keyframe;
             this.colorMode = colorMode;
+            this.colorPalette = colorPalette;
             this.tiles = tiles;
         }
     }
@@ -68,20 +88,29 @@ public final class FrameEncoder {
     private byte[] previous;
     private byte[] previousBits;
     private byte[] previousColorTiles;
+    private byte[] currentColorPalette;
+    /** Dither pattern chosen with the current palette; kept stable across deltas. */
+    private int[] currentDitherOffsets;
     private int lastWidth;
     private int lastHeight;
     private int lastMode;
     private int lastOffset;
     private int nextFrameId = 1;
+    /** Minimum spacing between automatic (content-change) keyframes. */
+    long autoKeyframeMinIntervalMs = 600;
+    private long lastKeyframeMs;
 
     public void reset() {
         previous = null;
         previousBits = null;
         previousColorTiles = null;
+        currentColorPalette = null;
+        currentDitherOffsets = null;
         lastWidth = 0;
         lastHeight = 0;
         lastMode = -1;
         lastOffset = -1;
+        lastKeyframeMs = 0;
     }
 
     public TileFrame encode(int[] argb, int srcWidth, int srcHeight,
@@ -98,8 +127,8 @@ public final class FrameEncoder {
                             boolean forceKeyframe, Dither dither, boolean colorMode) {
         if (argb == null || srcWidth <= 0 || srcHeight <= 0
                 || watchWidth <= 0 || watchHeight <= 0) {
-            return new TileFrame(nextFrameId, watchWidth, watchHeight, maxOffset,
-                    mode, false, colorMode, new ArrayList<>());
+            return new TileFrame(0, watchWidth, watchHeight, maxOffset,
+                    mode, false, colorMode, null, new ArrayList<>());
         }
         if (colorMode) {
             return encodeColor(argb, srcWidth, srcHeight, watchWidth, watchHeight,
@@ -206,12 +235,13 @@ public final class FrameEncoder {
         lastHeight = height;
         lastMode = mode;
         lastOffset = offset;
-        return new TileFrame(nextFrameId(), width, height, maxOffset, mode,
-                keyframe, false, changed);
+        int frameId = changed.isEmpty() ? 0 : nextFrameId();
+        return new TileFrame(frameId, width, height, maxOffset, mode,
+                keyframe, false, null, changed);
     }
 
     // ------------------------------------------------------------------
-    // Colour path: 4-colour palette + 2-bit per pixel, 8x8 tiles
+    // Colour path: 16-colour global palette, 4-bit pixels, ordered dithering
     // ------------------------------------------------------------------
 
     private TileFrame encodeColor(int[] argb, int srcWidth, int srcHeight,
@@ -226,37 +256,54 @@ public final class FrameEncoder {
         int tilesY = (height + TILE - 1) / TILE;
         int totalTiles = tilesX * tilesY;
         int tileDataSize = totalTiles * COLOR_TILE_DATA_BYTES;
+        long nowMs = System.currentTimeMillis();
         boolean keyframe = forceKeyframe || previousColorTiles == null
-                || previousColorTiles.length != tileDataSize || geometryChanged;
+                || previousColorTiles.length != tileDataSize || geometryChanged
+                || currentColorPalette == null;
 
+        // Dither strength is tied to the palette: it is chosen when the palette
+        // is (re)selected and reused by delta frames. Recomputing it per frame
+        // made the pattern flip when the "far pixel" fraction hovered around the
+        // threshold, which changed most tiles at once and triggered keyframes.
+        byte[] palette = keyframe ? selectColorPalette(pixels) : currentColorPalette;
+        int[] ditherOffsets = keyframe ? chooseDitherOffsets(pixels, palette)
+                : currentDitherOffsets;
+        if (ditherOffsets == null) {
+            ditherOffsets = chooseDitherOffsets(pixels, palette);
+        }
         byte[] colorTiles = new byte[tileDataSize];
+        quantizeColorFrame(pixels, width, height, tilesX, palette, ditherOffsets, colorTiles);
+
         List<TileRecord> changed = new ArrayList<>();
-        byte[] tileData = new byte[COLOR_TILE_DATA_BYTES];
-        for (int ty = 0; ty < tilesY; ty++) {
-            for (int tx = 0; tx < tilesX; tx++) {
-                int tileIndex = ty * tilesX + tx;
-                encodeColorTile(pixels, width, height, tx * TILE, ty * TILE,
-                        tileData);
-                int offsetInCanvas = tileIndex * COLOR_TILE_DATA_BYTES;
+        if (!keyframe) {
+            for (int i = 0; i < totalTiles; i++) {
+                int off = i * COLOR_TILE_DATA_BYTES;
                 boolean differs = false;
-                for (int i = 0; i < COLOR_TILE_DATA_BYTES; i++) {
-                    byte value = tileData[i];
-                    colorTiles[offsetInCanvas + i] = value;
-                    if (!keyframe && previousColorTiles[offsetInCanvas + i] != value) {
+                for (int j = 0; j < COLOR_TILE_DATA_BYTES; j++) {
+                    if (previousColorTiles[off + j] != colorTiles[off + j]) {
                         differs = true;
+                        break;
                     }
                 }
-                if (!keyframe && differs) {
+                if (differs) {
                     byte[] data = new byte[COLOR_TILE_DATA_BYTES];
-                    System.arraycopy(colorTiles, offsetInCanvas, data, 0,
-                            COLOR_TILE_DATA_BYTES);
-                    changed.add(new TileRecord(tileIndex, data));
+                    System.arraycopy(colorTiles, off, data, 0, COLOR_TILE_DATA_BYTES);
+                    changed.add(new TileRecord(i, data));
                 }
             }
-        }
-        if (!keyframe && changed.size() * 5 > totalTiles * 3) {
-            keyframe = true;
-            changed.clear();
+            // Only near-full-screen changes (>=85% of tiles) become keyframes,
+            // and at most one such automatic keyframe per interval. Video /
+            // transition frames can change nearly every tile; without the rate
+            // limit each one rebuilt the whole palette and cost 2-3 chunks.
+            // Forced keyframes (start/pan/mode/request) bypass this.
+            if (changed.size() * 20 > totalTiles * 17
+                    && nowMs - lastKeyframeMs >= autoKeyframeMinIntervalMs) {
+                keyframe = true;
+                palette = selectColorPalette(pixels);
+                ditherOffsets = chooseDitherOffsets(pixels, palette);
+                quantizeColorFrame(pixels, width, height, tilesX, palette, ditherOffsets, colorTiles);
+                changed.clear();
+            }
         }
         if (keyframe) {
             changed = new ArrayList<>(totalTiles);
@@ -267,171 +314,188 @@ public final class FrameEncoder {
                 changed.add(new TileRecord(i, data));
             }
         }
+
+        if (keyframe) {
+            lastKeyframeMs = nowMs;
+        }
         previousColorTiles = colorTiles;
+        currentColorPalette = palette;
+        currentDitherOffsets = ditherOffsets;
         lastWidth = width;
         lastHeight = height;
         lastMode = mode;
         lastOffset = offset;
-        return new TileFrame(nextFrameId(), width, height, maxOffset, mode,
-                keyframe, true, changed);
+        // Empty delta frames are not transmitted; don't consume a frame ID so
+        // the watch can validate delta frames as strictly lastCompleted+1.
+        int frameId = changed.isEmpty() ? 0 : nextFrameId();
+        return new TileFrame(frameId, width, height, maxOffset, mode,
+                keyframe, true, palette, changed);
     }
 
     /**
-     * Encodes one 8x8 tile into a 32-byte palette/index payload.
-     *
-     * <p>Layout: 8 GColor8 palette entries, then 24 bytes containing 64 3-bit
-     * indices (LSB first). Six colours per tile keep UI text and icons much
-     * closer to the source than the earlier 4-colour/16x16-block prototype.
-     * Pixels outside the visible area use index 0.</p>
+     * Picks the 16 most frequent colours of the frame from the 64 GColor8
+     * values. Unused slots stay black. Frequency selection is stable for a
+     * static screen, and recomputing only on keyframes avoids palette flicker.
      */
-    private static void encodeColorTile(int[] pixels, int width, int height,
-                                        int x0, int y0, byte[] out) {
-        java.util.Arrays.fill(out, (byte) 0);
-        int visible = 0;
-        int[] colors = new int[TILE * TILE];
-        for (int r = 0; r < TILE; r++) {
-            int y = y0 + r;
-            if (y >= height) {
+    private static byte[] selectColorPalette(int[] pixels) {
+        int[] histogram = new int[64];
+        for (int color : pixels) {
+            histogram[pebbleColorIndex(color)]++;
+        }
+        byte[] palette = new byte[COLOR_PALETTE_SIZE];
+        java.util.Arrays.fill(palette, (byte) 0xc0); // GColorBlack
+        for (int slot = 0; slot < COLOR_PALETTE_SIZE; slot++) {
+            int best = -1;
+            int bestCount = 0;
+            for (int i = 0; i < 64; i++) {
+                if (histogram[i] > bestCount) {
+                    bestCount = histogram[i];
+                    best = i;
+                }
+            }
+            if (best < 0 || bestCount == 0) {
                 break;
             }
-            int row = y * width;
-            for (int c = 0; c < TILE; c++) {
-                int x = x0 + c;
-                if (x >= width) {
-                    break;
-                }
-                colors[visible++] = pixels[row + x] & 0xffffff;
-            }
+            palette[slot] = (byte) (0xc0 | best);
+            histogram[best] = -1;
         }
-        if (visible == 0) {
-            out[0] = (byte) 0xc0; // black palette[0]
-            return;
-        }
-
-        // Farthest-point initialisation, then three k-means iterations.
-        int[] centroidR = new int[COLOR_PALETTE];
-        int[] centroidG = new int[COLOR_PALETTE];
-        int[] centroidB = new int[COLOR_PALETTE];
-        initCentroids(colors, visible, centroidR, centroidG, centroidB);
-        int[] assign = new int[visible];
-        for (int iteration = 0; iteration < 3; iteration++) {
-            int[] sumR = new int[COLOR_PALETTE];
-            int[] sumG = new int[COLOR_PALETTE];
-            int[] sumB = new int[COLOR_PALETTE];
-            int[] count = new int[COLOR_PALETTE];
-            for (int i = 0; i < visible; i++) {
-                int best = nearest(colors[i], centroidR, centroidG, centroidB);
-                assign[i] = best;
-                sumR[best] += (colors[i] >> 16) & 0xff;
-                sumG[best] += (colors[i] >> 8) & 0xff;
-                sumB[best] += colors[i] & 0xff;
-                count[best]++;
-            }
-            for (int k = 0; k < COLOR_PALETTE; k++) {
-                if (count[k] > 0) {
-                    centroidR[k] = sumR[k] / count[k];
-                    centroidG[k] = sumG[k] / count[k];
-                    centroidB[k] = sumB[k] / count[k];
-                }
-            }
-        }
-
-        byte[] palette = new byte[COLOR_PALETTE];
-        int[] paletteR = new int[COLOR_PALETTE];
-        int[] paletteG = new int[COLOR_PALETTE];
-        int[] paletteB = new int[COLOR_PALETTE];
-        for (int k = 0; k < COLOR_PALETTE; k++) {
-            palette[k] = toGColor8(centroidR[k], centroidG[k], centroidB[k]);
-            paletteR[k] = ((palette[k] & 0x30) >> 4) * 85;
-            paletteG[k] = ((palette[k] & 0x0c) >> 2) * 85;
-            paletteB[k] = (palette[k] & 0x03) * 85;
-        }
-        System.arraycopy(palette, 0, out, 0, COLOR_PALETTE);
-
-        for (int r = 0; r < TILE; r++) {
-            int y = y0 + r;
-            if (y >= height) {
-                break;
-            }
-            int row = y * width;
-            for (int c = 0; c < TILE; c++) {
-                int x = x0 + c;
-                if (x >= width) {
-                    break;
-                }
-                int color = pixels[row + x] & 0xffffff;
-                int best = nearest(color, paletteR, paletteG, paletteB);
-                put3BitIndex(out, COLOR_PALETTE, r * TILE + c, best);
-            }
-        }
+        return palette;
     }
 
-    private static void put3BitIndex(byte[] out, int paletteBytes, int pixel,
-                                     int index) {
-        int bit = pixel * 3;
-        int byteIndex = paletteBytes + (bit >> 3);
-        int shift = bit & 7;
-        out[byteIndex] |= (byte) ((index << shift) & 0xff);
-        if (shift > 5) {
-            out[byteIndex + 1] |= (byte) (index >> (8 - shift));
-        }
+    /** Nearest exact Pebble colour in the 64-colour (2 bits per channel) gamut. */
+    private static int pebbleColorIndex(int color) {
+        int r = (color >> 16) & 0xff;
+        int g = (color >> 8) & 0xff;
+        int b = color & 0xff;
+        int r2 = Math.min(3, (r + 42) / 85);
+        int g2 = Math.min(3, (g + 42) / 85);
+        int b2 = Math.min(3, (b + 42) / 85);
+        return (r2 << 4) | (g2 << 2) | b2;
     }
 
-    private static void initCentroids(int[] colors, int visible,
-                                      int[] r, int[] g, int[] b) {
-        int first = colors[0];
-        r[0] = (first >> 16) & 0xff;
-        g[0] = (first >> 8) & 0xff;
-        b[0] = first & 0xff;
-        for (int k = 1; k < COLOR_PALETTE; k++) {
-            int color = farthest(colors, visible, r, g, b, k);
-            r[k] = (color >> 16) & 0xff;
-            g[k] = (color >> 8) & 0xff;
-            b[k] = color & 0xff;
+    /**
+     * Picks the light or strong ordered-dither pattern for this frame by
+     * counting how many pixels are far from every colour in the palette.
+     */
+    private static int[] chooseDitherOffsets(int[] pixels, byte[] palette) {
+        int[] pr = new int[COLOR_PALETTE_SIZE];
+        int[] pg = new int[COLOR_PALETTE_SIZE];
+        int[] pb = new int[COLOR_PALETTE_SIZE];
+        for (int k = 0; k < COLOR_PALETTE_SIZE; k++) {
+            int value = palette[k] & 0xff;
+            pr[k] = ((value >> 4) & 0x03) * 85;
+            pg[k] = ((value >> 2) & 0x03) * 85;
+            pb[k] = (value & 0x03) * 85;
         }
-    }
-
-    private static int farthest(int[] colors, int visible,
-                                int[] r, int[] g, int[] b, int count) {
-        int bestColor = colors[0];
-        int bestDistance = -1;
-        for (int i = 0; i < visible; i++) {
-            int color = colors[i];
-            int nearest = Integer.MAX_VALUE;
-            for (int k = 0; k < count; k++) {
-                int dr = ((color >> 16) & 0xff) - r[k];
-                int dg = ((color >> 8) & 0xff) - g[k];
-                int db = (color & 0xff) - b[k];
+        int far = 0;
+        int farLimit = DITHER_FAR_DISTANCE * DITHER_FAR_DISTANCE;
+        for (int color : pixels) {
+            int r = (color >> 16) & 0xff;
+            int g = (color >> 8) & 0xff;
+            int b = color & 0xff;
+            int best = Integer.MAX_VALUE;
+            for (int k = 0; k < COLOR_PALETTE_SIZE; k++) {
+                int dr = r - pr[k];
+                int dg = g - pg[k];
+                int db = b - pb[k];
                 int distance = dr * dr + dg * dg + db * db;
-                if (distance < nearest) {
-                    nearest = distance;
+                if (distance < best) {
+                    best = distance;
                 }
             }
-            if (nearest > bestDistance) {
-                bestDistance = nearest;
-                bestColor = color;
+            if (best > farLimit) {
+                far++;
             }
         }
-        return bestColor;
+        // More than 20% of pixels far from the palette => picture/gradient frame.
+        return (far * 5 > pixels.length) ? BAYER_STRONG : BAYER_LIGHT;
     }
 
-    private static int nearest(int color, int[] r, int[] g, int[] b) {
-        int best = 0;
-        int bestDistance = Integer.MAX_VALUE;
-        int cr = (color >> 16) & 0xff;
-        int cg = (color >> 8) & 0xff;
-        int cb = color & 0xff;
-        for (int k = 0; k < COLOR_PALETTE; k++) {
-            int dr = cr - r[k];
-            int dg = cg - g[k];
-            int db = cb - b[k];
-            int distance = dr * dr + dg * dg + db * db;
-            if (distance < bestDistance) {
-                bestDistance = distance;
-                best = k;
+    /**
+     * Maps every pixel to a 4-bit palette index with the chosen ordered dither
+     * and packs 8x8 tiles (two pixels per byte, first pixel in the high nibble).
+     */
+    private static void quantizeColorFrame(int[] pixels, int width, int height,
+                                           int tilesX, byte[] palette,
+                                           int[] bayerOffsets, byte[] out) {
+        java.util.Arrays.fill(out, (byte) 0);
+        int[] pr = new int[COLOR_PALETTE_SIZE];
+        int[] pg = new int[COLOR_PALETTE_SIZE];
+        int[] pb = new int[COLOR_PALETTE_SIZE];
+        for (int k = 0; k < COLOR_PALETTE_SIZE; k++) {
+            int value = palette[k] & 0xff;
+            pr[k] = ((value >> 4) & 0x03) * 85;
+            pg[k] = ((value >> 2) & 0x03) * 85;
+            pb[k] = (value & 0x03) * 85;
+        }
+        int rowTileBytes = tilesX * COLOR_TILE_DATA_BYTES;
+        for (int y = 0; y < height; y++) {
+            int row = y * width;
+            int ty = y >> 3;
+            int bayerRow = (y & 7) << 3;
+            for (int x = 0; x < width; x++) {
+                int color = pixels[row + x];
+                int r = (color >> 16) & 0xff;
+                int g = (color >> 8) & 0xff;
+                int b = color & 0xff;
+                int delta = bayerOffsets[bayerRow | (x & 7)];
+                r = clampChannel(r + delta);
+                g = clampChannel(g + delta);
+                b = clampChannel(b + delta);
+
+                int best = 0;
+                int bestDistance = Integer.MAX_VALUE;
+                for (int k = 0; k < COLOR_PALETTE_SIZE; k++) {
+                    int dr = r - pr[k];
+                    int dg = g - pg[k];
+                    int db = b - pb[k];
+                    int distance = dr * dr + dg * dg + db * db;
+                    if (distance < bestDistance) {
+                        bestDistance = distance;
+                        best = k;
+                    }
+                }
+
+                int tileIndex = ty * tilesX + (x >> 3);
+                int pixelInTile = ((y & 7) << 3) | (x & 7);
+                int target = tileIndex * COLOR_TILE_DATA_BYTES + (pixelInTile >> 1);
+                if ((pixelInTile & 1) == 0) {
+                    out[target] |= (byte) (best << 4);
+                } else {
+                    out[target] |= (byte) best;
+                }
             }
         }
-        return best;
+    }
+
+    private static int clampChannel(int value) {
+        return value < 0 ? 0 : (value > 255 ? 255 : value);
+    }
+
+    /** Builds an n x n Bayer threshold matrix normalised to [-spread/2, spread/2). */
+    private static int[] buildBayerOffsets(int size, int spread) {
+        int[] matrix = {0};
+        int n = 1;
+        while (n < size) {
+            int nextSize = n * 2;
+            int[] next = new int[nextSize * nextSize];
+            for (int y = 0; y < n; y++) {
+                for (int x = 0; x < n; x++) {
+                    int value = matrix[y * n + x] * 4;
+                    next[y * nextSize + x] = value;
+                    next[y * nextSize + x + n] = value + 2;
+                    next[(y + n) * nextSize + x] = value + 3;
+                    next[(y + n) * nextSize + x + n] = value + 1;
+                }
+            }
+            matrix = next;
+            n = nextSize;
+        }
+        int[] offsets = new int[size * size];
+        for (int i = 0; i < offsets.length; i++) {
+            offsets[i] = (matrix[i] * spread) / (size * size) - spread / 2;
+        }
+        return offsets;
     }
 
     private int nextFrameId() {
@@ -527,35 +591,6 @@ public final class FrameEncoder {
                 }
             }
         }
-    }
-
-    private static void spreadError(int[] errors, int row, int col, int error) {
-        if (error == 0) {
-            return;
-        }
-        addError(errors, row, col + 1, error * 7 / 16);
-        addError(errors, row + 1, col - 1, error * 3 / 16);
-        addError(errors, row + 1, col, error * 5 / 16);
-        addError(errors, row + 1, col + 1, error * 1 / 16);
-    }
-
-    private static void addError(int[] errors, int row, int col, int error) {
-        if (row < 0 || row >= TILE || col < 0 || col >= TILE) {
-            return;
-        }
-        errors[row * TILE + col] += error;
-    }
-
-    private static int clampChannel(int value) {
-        return value < 0 ? 0 : (value > 255 ? 255 : value);
-    }
-
-    /** Q2 channels, matching Pebble's GColorFromRGB (value >> 6 per channel). */
-    private static byte toGColor8(int r, int g, int b) {
-        int rr = Math.min(3, r >> 6);
-        int gg = Math.min(3, g >> 6);
-        int bb = Math.min(3, b >> 6);
-        return (byte) (0xc0 | (rr << 4) | (gg << 2) | bb);
     }
 
     private static int luminance(int color) {

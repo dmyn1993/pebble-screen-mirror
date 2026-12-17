@@ -59,23 +59,33 @@ jobs:
 
             Android 手机屏幕镜像到 Pebble Time 2（emery），并支持从手表反向操作手机。
 
-            ### 本次重点（v1.4.0）
+            ### 本次重点（v1.5.0）
 
             - **必须同时升级 APK 和 PBW**：新版 PBW 声明 `companionApp`，官方 Pebble App
-              会启用 PebbleKit2 并发传输（滚动帧率约 8–15 fps）。
-            - **新增彩色画面**：仅在“Shizuku 视频”画面来源 + v1.4.0 PBW 下启用；
-              每个 8×8 tile 6 色彩色 + 每像素 3-bit 索引，颜色到像素级，不再有
-              16×16 马赛克。彩色空闲 15–19 fps、重滚动 10–13 fps；旧 PBW/其他
-              画面来源保持黑白。
-            - **注入方式精简**：删除 Root，只保留 Shizuku 与无障碍；“自动”优先
-              Shizuku，不可用时降级无障碍。
-            - 删除手动帧率上限设置，内部始终按最高帧率 latest-wins 运行。
+              会启用 PebbleKit2 并发传输。
+            - **彩色画面重做（协议 v5）**：参考 OW Camera Remote 的 16 色 4-bit
+              调色板 + 有序抖动，替代 v1.4 的 per-tile 6 色；保留 8×8 delta
+              tile，并加入单消息 raw deflate + RLE 回退压缩（手表用 tinflate
+              解压）。仅在“Shizuku 视频”画面来源 + APK/PBW v1.5.0 下启用；
+              旧 PBW/其他画面来源保持黑白。
+            - **帧率优化**：Shizuku 视频采集降到 240px 并去掉每帧 Bitmap 缩放；
+              PebbleKit2 下最多 3 帧在途并按 8K inbox 做字节预算，关键帧单独发送；
+              自动关键帧改为 ≥85% tile + ≥600ms 限流。实测典型滚动 17–20 fps，
+              重页面 9–12 fps，全屏视频受 BLE 带宽限制约 5–10 fps。
+            - **修复取景切换 Bug**：从“整屏缩放”切回“竖屏视口”后，重新计算并
+              下发 `MAX_OFF`，手表的上下键平移/滚动条恢复正常。
+            - **修复切换视频残留色块**：RLE 回退帧先缓冲、`FINAL` 时整帧原子写入
+              显示位图；手表增加严格帧序/块偏移/关键帧完整性/停滞超时校验与关键帧
+              恢复，避免新帧里残留上一帧的随机色块。
+            - 删除 Root 注入，只保留 Shizuku 与无障碍；“自动”优先 Shizuku，
+              不可用时降级无障碍。
+            - 删除手动帧率上限设置；内部始终按最高帧率 latest-wins 运行。
             - 删除手机端“使用说明”卡片和“测试点击屏幕中心”按钮。
 
             ### 下载
 
             - `PebbleMirror-${{ github.ref_name }}-debug.apk`：Android 端（debug 签名，可直接侧载）
-            - `ScreenMirror-${{ github.ref_name }}.pbw`：Pebble 端（v1.4.0+ 支持彩色）
+            - `ScreenMirror-${{ github.ref_name }}.pbw`：Pebble 端（v1.5.0+ 支持 16 色 4-bit 彩色与 v5 压缩）
             - `SHA256SUMS.txt`：文件校验
 
             ```powershell

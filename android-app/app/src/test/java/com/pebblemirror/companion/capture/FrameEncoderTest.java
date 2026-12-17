@@ -1,5 +1,6 @@
 package com.pebblemirror.companion.capture;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -117,10 +118,16 @@ public class FrameEncoderTest {
     }
 
     @Test
-    public void colorModeUsesPerTilePaletteAndTwoBitIndices() {
+    public void colorModeUsesSixteenColourPaletteAndFourBitTiles() {
         int width = 200;
         int height = 444;
         int[] pixels = solid(width, height, 0xFFFFFFFF); // white
+        // Top-left 8x8 tile is a saturated blue block; rest is white.
+        for (int y = 0; y < 8; y++) {
+            for (int x = 0; x < 8; x++) {
+                pixels[y * width + x] = 0xFF0000FF;
+            }
+        }
         FrameEncoder encoder = new FrameEncoder();
         FrameEncoder.TileFrame frame = encoder.encode(pixels, width, height,
                 200, 228, WatchProtocol.MODE_VIEWPORT, 0, 216, true,
@@ -129,40 +136,182 @@ public class FrameEncoderTest {
         assertTrue(frame.keyframe);
         assertTrue(frame.colorMode);
         assertEquals(725, frame.tiles.size());
+        assertEquals(FrameEncoder.COLOR_PALETTE_SIZE, frame.colorPalette.length);
+        // White is the dominant colour (slot 0) and blue the next (slot 1).
+        assertEquals((byte) 0xff, frame.colorPalette[0]);
+        boolean hasBlue = false;
+        for (byte entry : frame.colorPalette) {
+            if ((entry & 0x03) == 0x03 && (entry & 0x30) == 0) {
+                hasBlue = true;
+            }
+        }
+        assertTrue(hasBlue);
+
         FrameEncoder.TileRecord first = frame.tiles.get(0);
         assertEquals(FrameEncoder.COLOR_TILE_DATA_BYTES, first.data.length);
-        // White maps to GColorWhite in palette entry 0; every index is 0.
-        assertEquals((byte) 0xff, first.data[0]);
-        assertEquals(0, first.data[FrameEncoder.COLOR_PALETTE] & 0xff);
+        // Blue is palette slot 1: every nibble of the blue tile is 1.
+        assertEquals((byte) 0x11, first.data[0]);
+        assertEquals((byte) 0x11, first.data[31]);
+        FrameEncoder.TileRecord whiteTile = frame.tiles.get(1);
+        assertEquals((byte) 0x00, whiteTile.data[0]);
+        assertEquals((byte) 0x00, whiteTile.data[31]);
 
         FrameEncoder.TileFrame unchanged = encoder.encode(pixels, width, height,
                 200, 228, WatchProtocol.MODE_VIEWPORT, 0, 216, false,
                 FrameEncoder.Dither.THRESHOLD, true);
         assertFalse(unchanged.keyframe);
         assertTrue(unchanged.tiles.isEmpty());
+        assertEquals(FrameEncoder.COLOR_PALETTE_SIZE, unchanged.colorPalette.length);
 
-        // Paint the top-left 8x8 tile blue: only that tile must change.
+        // Repaint the blue tile red: the palette is unchanged for deltas, so
+        // only that tile's indices change and its bytes differ.
         for (int y = 0; y < 8; y++) {
             for (int x = 0; x < 8; x++) {
-                pixels[y * width + x] = 0xFF0000CC;
+                pixels[y * width + x] = 0xFFFF0000;
             }
         }
-        FrameEncoder.TileFrame blue = encoder.encode(pixels, width, height,
+        FrameEncoder.TileFrame red = encoder.encode(pixels, width, height,
                 200, 228, WatchProtocol.MODE_VIEWPORT, 0, 216, false,
                 FrameEncoder.Dither.THRESHOLD, true);
-        assertFalse(blue.keyframe);
-        assertEquals(1, blue.tiles.size());
-        assertEquals(0, blue.tiles.get(0).index);
-        assertEquals(FrameEncoder.COLOR_TILE_DATA_BYTES, blue.tiles.get(0).data.length);
-        // The blue palette entry is the low two bits of each channel, i.e. blue.
-        boolean hasBlue = false;
-        for (int i = 0; i < FrameEncoder.COLOR_PALETTE; i++) {
-            int value = blue.tiles.get(0).data[i] & 0xff;
-            if ((value & 0x03) == 0x03) {
-                hasBlue = true;
+        assertFalse(red.keyframe);
+        assertEquals(1, red.tiles.size());
+        assertEquals(0, red.tiles.get(0).index);
+        assertFalse(java.util.Arrays.equals(first.data, red.tiles.get(0).data));
+        assertEquals(FrameEncoder.COLOR_PALETTE_SIZE, red.colorPalette.length);
+    }
+
+    @Test
+    public void fullScreenColourChangeBecomesKeyframeWithNewPalette() {
+        int width = 200;
+        int height = 444;
+        int[] pixels = solid(width, height, 0xFF0000FF); // blue
+        FrameEncoder encoder = new FrameEncoder();
+        FrameEncoder.TileFrame first = encoder.encode(pixels, width, height,
+                200, 228, WatchProtocol.MODE_VIEWPORT, 0, 216, true,
+                FrameEncoder.Dither.THRESHOLD, true);
+        assertTrue(first.keyframe);
+        assertEquals((byte) 0xc3, first.colorPalette[0]); // blue (0,0,255) = 0xC3
+
+        // Whole visible screen turns red: nearly all tiles differ, so the
+        // encoder emits a keyframe and selects a new palette for the new content.
+        java.util.Arrays.fill(pixels, 0xFFFF0000);
+        encoder.autoKeyframeMinIntervalMs = 0; // test the threshold itself
+        FrameEncoder.TileFrame second = encoder.encode(pixels, width, height,
+                200, 228, WatchProtocol.MODE_VIEWPORT, 0, 216, false,
+                FrameEncoder.Dither.THRESHOLD, true);
+        assertTrue(second.keyframe);
+        assertEquals(725, second.tiles.size());
+        assertEquals((byte) 0xf0, second.colorPalette[0]); // red (255,0,0) = 0xF0
+    }
+
+    @Test
+    public void partialColourChangeBelowThresholdStaysDelta() {
+        int width = 200;
+        int height = 444;
+        int tilesX = (200 + 7) / 8;
+        int[] pixels = solid(width, height, 0xFFFFFFFF);
+        FrameEncoder encoder = new FrameEncoder();
+        FrameEncoder.TileFrame first = encoder.encode(pixels, width, height,
+                200, 228, WatchProtocol.MODE_VIEWPORT, 0, 216, true,
+                FrameEncoder.Dither.THRESHOLD, true);
+        assertTrue(first.keyframe);
+        encoder.autoKeyframeMinIntervalMs = 0;
+
+        java.util.Arrays.fill(pixels, 0xFFFFFFFF);
+        paintTiles(pixels, width, tilesX, 0, 580, 0xFF000000); // 80% of 725 tiles
+        FrameEncoder.TileFrame partial = encoder.encode(pixels, width, height,
+                200, 228, WatchProtocol.MODE_VIEWPORT, 0, 216, false,
+                FrameEncoder.Dither.THRESHOLD, true);
+        assertFalse(partial.keyframe);
+        assertEquals(580, partial.tiles.size());
+
+        // Flip 617 of 725 tiles relative to the previous frame: >85% changed
+        // becomes a palette-refreshing keyframe. (Colours quantise through the
+        // old palette on deltas, so flip to already-known black/white.)
+        paintTiles(pixels, width, tilesX, 0, 580, 0xFFFFFFFF);
+        paintTiles(pixels, width, tilesX, 580, 617, 0xFF000000);
+        FrameEncoder.TileFrame full = encoder.encode(pixels, width, height,
+                200, 228, WatchProtocol.MODE_VIEWPORT, 0, 216, false,
+                FrameEncoder.Dither.THRESHOLD, true);
+        assertTrue(full.keyframe);
+        assertEquals(725, full.tiles.size());
+    }
+
+    private static void paintTiles(int[] pixels, int width, int tilesX,
+                                   int fromTile, int toTile, int color) {
+        for (int t = fromTile; t < toTile; t++) {
+            int tx = t % tilesX;
+            int ty = t / tilesX;
+            for (int y = ty * 8; y < Math.min(ty * 8 + 8, 228); y++) {
+                for (int x = tx * 8; x < Math.min(tx * 8 + 8, 200); x++) {
+                    pixels[y * width + x] = color;
+                }
             }
         }
-        assertTrue(hasBlue);
+    }
+
+    @Test
+    public void rapidFullScreenChangesAreRateLimited() {
+        int width = 200;
+        int height = 444;
+        int[] pixels = solid(width, height, 0xFFFFFFFF);
+        FrameEncoder encoder = new FrameEncoder(); // default 600 ms interval
+        FrameEncoder.TileFrame first = encoder.encode(pixels, width, height,
+                200, 228, WatchProtocol.MODE_VIEWPORT, 0, 216, true,
+                FrameEncoder.Dither.THRESHOLD, true);
+        assertTrue(first.keyframe);
+
+        // Full-screen change immediately afterwards: palette is reused and the
+        // frame goes out as deltas instead of a second keyframe (video case).
+        java.util.Arrays.fill(pixels, 0xFFFF0000);
+        FrameEncoder.TileFrame second = encoder.encode(pixels, width, height,
+                200, 228, WatchProtocol.MODE_VIEWPORT, 0, 216, false,
+                FrameEncoder.Dither.THRESHOLD, true);
+        assertFalse(second.keyframe);
+        assertEquals(725, second.tiles.size());
+        assertArrayEquals(first.colorPalette, second.colorPalette);
+
+        // Once the interval has elapsed, another full change becomes a keyframe.
+        encoder.autoKeyframeMinIntervalMs = 0;
+        java.util.Arrays.fill(pixels, 0xFFFFFFFF);
+        FrameEncoder.TileFrame third = encoder.encode(pixels, width, height,
+                200, 228, WatchProtocol.MODE_VIEWPORT, 0, 216, false,
+                FrameEncoder.Dither.THRESHOLD, true);
+        assertTrue(third.keyframe);
+        assertEquals(725, third.tiles.size());
+    }
+
+    @Test
+    public void emptyDeltaDoesNotConsumeFrameId() {
+        int width = 200;
+        int height = 444;
+        int[] pixels = solid(width, height, 0xFFFFFFFF);
+        FrameEncoder encoder = new FrameEncoder();
+        FrameEncoder.TileFrame first = encoder.encode(pixels, width, height,
+                200, 228, WatchProtocol.MODE_VIEWPORT, 0, 216, true,
+                FrameEncoder.Dither.THRESHOLD, true);
+        assertTrue(first.keyframe);
+        assertTrue(first.frameId > 0);
+
+        FrameEncoder.TileFrame idle = encoder.encode(pixels, width, height,
+                200, 228, WatchProtocol.MODE_VIEWPORT, 0, 216, false,
+                FrameEncoder.Dither.THRESHOLD, true);
+        assertTrue(idle.tiles.isEmpty());
+        assertEquals(0, idle.frameId);
+
+        // The next transmitted delta must be first.frameId + 1 so the watch can
+        // validate frame ordering and detect gaps.
+        for (int y = 0; y < 8; y++) {
+            for (int x = 0; x < 8; x++) {
+                pixels[y * width + x] = 0xFF0000FF;
+            }
+        }
+        FrameEncoder.TileFrame delta = encoder.encode(pixels, width, height,
+                200, 228, WatchProtocol.MODE_VIEWPORT, 0, 216, false,
+                FrameEncoder.Dither.THRESHOLD, true);
+        assertFalse(delta.keyframe);
+        assertEquals(1, delta.tiles.size());
+        assertEquals(first.frameId + 1, delta.frameId);
     }
 
     @Test

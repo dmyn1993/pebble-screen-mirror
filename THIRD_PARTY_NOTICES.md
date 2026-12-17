@@ -28,6 +28,26 @@
     /`BasePebbleListenerService` 的协议移植为 Java）
 - 上游代码版权归 Pebble/Rebble 及贡献者所有，按 Apache-2.0 使用。
 
+
+## OW Camera Remote（MIT，思路参考）
+
+- 来源：https://github.com/jamsinclair/ow-camera-remote
+- 用途：v1.5.0 彩色画面的“16 色 Pebble 调色板 + 4-bit 像素 + 抖动 + deflate”
+  思路参考了该项目的预览图方案。`FrameEncoder` 的调色板选择、抖动、delta tile
+  打包、v5 deflate/RLE 协议以及 watchapp 的解码均为本项目独立实现；仅从该项目
+  `lib/tinflate/` 复制了 tinflate 库（见下节），未复制其 Java/C 业务代码。
+- 上游以 MIT 许可证发布，版权归 jamsinclair 及贡献者所有。
+
+## tinflate（zlib 风格许可）
+
+- 来源：https://github.com/jamsinclair/ow-camera-remote `lib/tinflate/`
+  （上游再分发自 Joergen Ibsen / Jibz 的 tinflate，含 Paul Sokolovsky、Pebble Inc.
+  的修改）。
+- 使用位置：`watchapp/src/c/tinflate.c`、`watchapp/src/c/tinflate.h`（原样复制，
+  未修改；用于协议 v5 单消息 raw deflate 彩色帧解压）。
+- 许可：zlib 风格（`watchapp/src/c/tinflate.c`/`.h` 文件头保留完整版权与许可声明）。
+  允许任意使用、修改与再分发，要求保留版权/许可声明、不得声称原创、修改版需标明。
+
 ## Pebble 相关协议/文档
 
 - Pebble 手表协议、`appinfo.json`、AppMessage 格式参考

@@ -1,5 +1,123 @@
 # 变更记录 / Changelog
 
+## v1.5.0（本地实现并已在真机验证，versionCode 8；发布待确认）
+
+本次目标是参考 [OW Camera Remote](https://github.com/jamsinclair/ow-camera-remote)
+的彩色预览方案，解决 v1.4 彩色画面仍偏“色块/马赛克”的问题；真机首轮反馈帧率偏低，
+因此又做了采集/压缩/流水线优化，并修复了取景方式切换后无法平移的 Bug。
+
+1. **彩色画面重做：16 色 4-bit + 自适应有序抖动**
+   - 不再为每个 8×8 tile 单独量化 6 色；改为整帧共用一个 **16 色 GColor8 调色板**
+     （从 Pebble 64 色中按出现频率选出），每像素 **4-bit** 索引，一个 8×8 tile
+     32 字节（加 uint16 索引共 34 字节）。
+   - 抖动强度与调色板绑定：选调色板时根据“离调色板 ≥50 的像素占比”决定轻抖动
+     （±8/255，UI/文字）或强抖动（±24/255，照片/渐变），delta 帧沿用同一模式。
+     第一版曾逐帧重算抖动，far-pixel 比例在阈值附近抖动时整屏 tile 会大面积翻转，
+     导致滚动时关键帧风暴；绑定到调色板后消失。
+   - 自动关键帧改为 **≥85% tile 变化且距上次关键帧 ≥600ms**；普通滚动变更大量
+     tile 时仍走 delta，视频/转场不会逐帧重建调色板；强制关键帧（开始、平移、
+     取景切换、手表请求）不受限。黑白仍保持 60% 阈值。
+   - 参考 OW Camera Remote 的“16 色 + 4-bit + 抖动 + deflate”思路；实现了单消息
+     raw deflate + 手表 tinflate 解压，超出单消息上限时回退到 RLE 分块。RLE/
+     deflate 代码与 watchapp 解码为独立实现（tinflate 为第三方库，见
+     `THIRD_PARTY_NOTICES.md`）。
+
+2. **帧率优化**
+   - 采集：Shizuku 视频虚拟显示从 480px 降到 **240px** 宽，去掉每帧
+     `Bitmap.createBitmap/createScaledBitmap/getPixels`；解码后的 ARGB 直接
+     双线性缩放到目标尺寸（视口模式 200×434 通常与源尺寸一致，仅做拷贝）。helper
+     每 100ms 重复上一帧，静态页也能持续交付最新帧。实测滚动时采集 ~19–20 fps。
+   - 压缩：v5 彩色帧整帧 raw deflate；UI 关键帧约 24.6KB → 4–7KB（1 条消息，
+     原 4 条）；滚动 delta 约 13–19KB → 2–4KB（1 条消息）；照片/视频帧压缩后仍超
+     单消息上限时回退到按 tile RLE 分块。
+   - 流水线：PebbleKit2 下最多 3 帧在途，并按 8K inbox 做字节预算（在途估算
+     ≤ inbox-500B）；大帧降为 1 帧在途，关键帧单独发送；等待期间只保留最新一帧
+     （不再发送陈旧 pending 帧）。
+   - 结果：滚动 **17.8–20.4 fps**（avgTiles ≈300–330、ACK 66–77 ms，原 10–12）；
+     重滚动 14–20 fps（原 5–10）；App 切换关键帧次数明显减少；无 NACK/丢包。
+
+3. **修复：整屏缩放 → 竖屏视口后上下键无法平移**
+   - 原因：`MirrorController.setSettings()` 在发送 CONFIG 前没有重新计算视口
+     `maxOffset`；从 FIT 切回 VIEWPORT 时沿用 FIT 的 `maxOffset=0`，手表收到
+     `max_off=0`，`pan_to()` 直接忽略上下键。
+   - 修复：在 `updateMaxOffset()` 之后再 `sendConfig()`；真机日志确认 FIT 下发
+     `CONFIG 200x228 max_off=0 mode=1`，切回视口下发
+     `CONFIG 200x228 max_off=206 mode=0`，手表恢复平移/滚动条。
+
+4. **修复：抖音切换视频时残留上一帧色块（马赛克）**
+   - 现象：刷抖音切换视频时，新视频的随机位置残留上一帧的块；v1.5.0 首版没有
+     （当时没有 RLE 多块回退），提高帧率引入 RLE 回退 + 并发后出现，之后的帧序
+     校验只减轻未根除。
+   - 根因一（主因）：RLE 回退帧可跨 2–3 条 AppMessage，手表此前逐块把 tile 写入
+     彩色显示位图；上一帧 `layer_mark_dirty` 的重绘如果尚未执行，下一帧的 chunk
+     会先改掉部分 tile，重绘时屏幕就出现“新帧 + 旧帧残块”。首版关键帧/增量都是
+     固定 34B 记录且串行，未暴露该问题。
+   - 根因二：编码后未发送的 pending delta 可能被新帧替换，但编码器 diff 基已前移；
+     以及缺失帧/乱序帧/中间 chunk 丢失时手表没有严格的基帧校验，可能把 delta 应用
+     在错误基帧上，残留到下一次关键帧。
+   - 修复：
+     - RLE 回退帧先写入 24,650B 的 `s_raw_frame`（与 deflate 共用），到 `FINAL`
+       才一次性应用全部 tile 并 `layer_mark_dirty`；deflate 帧同样在 `FINAL` 应用，
+       所有彩色帧对重绘都是原子的；
+     - 手表严格帧序：delta 只接受 `last+1` 且当前无未完成帧；关键帧自包含可跨空洞
+       接受；块偏移必须连续；关键帧必须覆盖全部 725 tile；800ms 帧停滞超时请求
+       关键帧；旧/重复/乱序块直接丢弃或触发恢复；
+     - 空 delta 帧不消耗帧号（否则 `last+1` 会被误判为空洞）；只有通过校验的消息
+       才覆盖调色板；
+     - pending delta 不再被替换丢弃（若被强制关键帧替换，同步 `encoder.reset()`，
+       让新关键帧独立重置手表基帧）；强制关键帧等待在途帧清空后单独发送；
+     - 链路/采集重置时同步 reset 编码器，避免 diff 基与手表状态脱节。
+   - 真机压力验证：抖音连续快速切换 8+ 次，手表连续应用 126 帧，0 条 warning/丢帧；
+     暂停帧截图与手机画面一致；抽帧比对手机编码侧 FNV checksum 与手表显示缓冲
+     checksum 全部一致（诊断代码验证后已移除）。
+
+5. **协议升级到 v5 + 兼容**
+   - `PROTO_VERSION` 4 → 5；`KEY_PALETTE`（key 20，16 字节 GColor8）不变；新增
+     `FRAME_DEFLATE`（frame flags bit2）：
+     - 若整帧 deflate 后 ≤ 单消息预算：`DATA` = raw deflate 流（解压后为固定
+       `uint16 index + 32B` 记录），`KEY_TILE_COUNT` = 记录数；手表 inflate 后应用；
+     - 否则：`DATA` = RLE 记录流（`uint16 index + RLE(32B)`），按消息预算分块，
+       `KEY_TILE_START` = 本块记录偏移、`KEY_TILE_COUNT` = 本块记录数。
+   - 彩色能力位仍为 `HELLO_FLAG_COLOR_4BIT`（bit2）；旧 PBW（≤1.4.0）不发送
+     bit2/协议 <5，新旧混合自动退回黑白；旧 APK（≤1.4.0）看不到旧 bit1，也自动
+     黑白，不会误解析彩色记录。黑白 1-bit 协议不变。
+   - 第一版 v3（固定 34B 彩色记录）和 v4（RLE）均为本地开发中间格式，未发布；
+     v1.4.0 正式版使用协议 v2。
+
+6. **构建 / 测试**
+   - watchapp `PROTO_VERSION=5`，内嵌 tinflate；`package.json` 版本 1.5.0；
+     APK `versionName 1.5.0`、`versionCode 8`；
+   - 单元测试 **33 项**通过（16 色 4-bit 调色板/抖动、ColorTileRle 往返与畸形流、
+     v5 deflate/RLE 消息回环、85% 关键帧阈值与 600ms 限流、空帧不消耗帧号、
+     整屏换色换调色板、tile 分块/`KEY_TILE_START`、视口映射、触摸分类、Legacy
+     编解码）；lint 通过；PBW 构建 footprint 约 38KB / 128KB。
+
+### 真机验证（OnePlus PKX110 / Android 16 / Pebble Time 2）
+
+- 安装 v1.5.0 APK + PBW；状态卡显示“操作注入：自动（Shizuku）”“画面来源：
+  Shizuku 视频（彩色）”。手表截图：`docs/images/watch-color-v1.5.0.png`（App UI）、
+  `docs/images/watch-color-v1.5.0-home.png`（主屏渐变）、
+  `docs/images/watch-color-v1.5.0-fit.png`（整屏缩放）。
+- 画质：白底/蓝按钮/深色文字干净清楚，无 v1.4 的 per-tile 色块与文字彩色描边；
+  主屏渐变在强抖动下色带平滑（细密 dither 纹理，类似 ow-camera 预览）。
+- 帧率（5 s 窗口，PebbleKit2）：App UI 空闲 9.2–13.4 fps（只发变化 tile，含
+  状态栏变化）；连续滚动典型 **17.2 fps @336 tile**（另一窗口 11.6 fps @165 tile，
+  ACK 64–85 ms，keyframes=0），更重页面约 9–12 fps（帧更大时自动降为 1 帧在途）；
+  抖音刷视频约 12–15 fps；全屏视频/照片仍受 BLE 带宽限制约 5–10 fps。
+- 抖音切换视频压力：连续应用 126 帧，0 条 warning/丢帧；暂停帧截图与手机一致；
+  手机编码侧与手表显示缓冲的 FNV checksum 抽样全部一致（诊断代码已移除）。
+- 取景切换：FIT 日志 `CONFIG 200x228 max_off=0 mode=1`，切回视口日志
+  `CONFIG 200x228 max_off=206 mode=0`；手表显示滚动条，上下键平移恢复。
+- 触摸：真机上用手表画路径时日志 `watch path ... via Shizuku` 注入正常。
+- 无 NACK/丢包；混合旧版（APK 1.4.0 + 新 PBW / 新 APK + PBW 1.4.0）按 flag
+  自动黑白，本次未单独做交叉真机回归。
+
+### 待确认
+
+- 发布（v1.5.0 tag / GitHub Release / Appstore 更新）需要用户确认后再执行。
+
+---
+
 ## v1.4.0（本地构建，versionCode 7；等待用户确认后再上传）
 
 1. **注入方式精简：只保留 Shizuku 与无障碍**
